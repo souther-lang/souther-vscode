@@ -104,6 +104,11 @@ async function downloadJre({ major, storageDir, nodePlatform, nodeArch, report =
     throw new Error(`Adoptium has no Java ${major} build for ${selectors.os}/${selectors.architecture}`);
   }
 
+  // A runtime is what the server is run on, so one whose bytes nothing vouches for is not downloaded.
+  if (!binary.checksum) {
+    throw new Error(`Adoptium states no checksum for ${binary.name}, so it is not used`);
+  }
+
   const work = path.join(storageDir, `jre-${major}-download`);
   await fsp.rm(work, { recursive: true, force: true });
   await fsp.mkdir(work, { recursive: true });
@@ -116,12 +121,10 @@ async function downloadJre({ major, storageDir, nodePlatform, nodeArch, report =
   }
   await fsp.writeFile(archive, Buffer.from(await download.arrayBuffer()));
 
-  if (binary.checksum) {
-    report('Verifying the download');
-    const actual = await sha256(archive);
-    if (actual !== binary.checksum) {
-      throw new Error(`checksum mismatch for ${binary.name}: expected ${binary.checksum}, got ${actual}`);
-    }
+  report('Verifying the download');
+  const actual = await sha256(archive);
+  if (actual !== binary.checksum) {
+    throw new Error(`checksum mismatch for ${binary.name}: expected ${binary.checksum}, got ${actual}`);
   }
 
   report('Unpacking');

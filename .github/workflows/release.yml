@@ -4,6 +4,9 @@ name: Release
 # Souther release named by `southerVersion` in package.json, builds the VSIX, attaches it to the
 # GitHub Release, and publishes it to Open VSX.
 #
+# The build runs with read access only. What attaches the VSIX to the release is a job of its own,
+# which runs nothing from npm, so the write access it holds is never in reach of a dependency.
+#
 # The Visual Studio Marketplace is published by hand — see README.md.
 
 on:
@@ -13,15 +16,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           cache: npm
@@ -36,19 +39,41 @@ jobs:
         run: npx @vscode/vsce package
 
       - name: Upload the VSIX as a workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: souther-vscode
           path: '*.vsix'
 
+  attach:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: souther-vscode
+
       - name: Attach the VSIX to the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: '*.vsix'
 
+  open-vsx:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: souther-vscode
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
       - name: Publish to Open VSX
-        if: startsWith(github.ref, 'refs/tags/')
-        run: npx ovsx publish --packagePath *.vsix --pat "$OVSX_PAT"
+        run: npx --yes ovsx publish --packagePath *.vsix --pat "$OVSX_PAT"
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}

@@ -10,7 +10,8 @@ const { ProgressLocation, commands, window, workspace } = require('vscode');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
 const { initializationOptions } = require('./adequacy');
-const { REQUIRED_MAJOR, resolveJava } = require('./java');
+const { resolveJava } = require('./java');
+const { toolingOf } = require('./tooling');
 const { downloadJre, javaExecutable, managedJava, platformSelectors } = require('./download');
 const { Status } = require('./status');
 
@@ -43,12 +44,25 @@ async function start(context) {
     return;
   }
 
-  const java = await settleJava(context);
+  let tooling;
+  try {
+    tooling = toolingOf(jar);
+  } catch (error) {
+    fail(error.message);
+    return;
+  }
+
+  const java = await settleJava(context, tooling.minimum);
   if (!java) {
     return;
   }
 
-  const run = { command: java.path, args: ['-jar', jar], transport: TransportKind.stdio };
+  // The flags come before -jar: after it they would be the server's arguments, not the JVM's.
+  const run = {
+    command: java.path,
+    args: [...tooling.jvmArgs, '-jar', jar],
+    transport: TransportKind.stdio,
+  };
   client = new LanguageClient('souther', 'Souther Language Server', { run, debug: run }, {
     documentSelector: [{ scheme: 'file', language: 'souther' }],
     synchronize: { fileEvents: workspace.createFileSystemWatcher('**/*.sou') },
@@ -59,7 +73,7 @@ async function start(context) {
 
   try {
     await client.start();
-    status.ready(`Java ${java.major ?? REQUIRED_MAJOR} at ${java.path}`);
+    status.ready(`Java ${java.major} at ${java.path}`);
   } catch (error) {
     client = undefined;
     fail(`the language server did not start: ${error.message}`);
@@ -79,15 +93,16 @@ function serverJar(context) {
  * rather than passed over — silently running some other runtime would hide the misconfiguration.
  * When nothing on the machine fits, the user is offered a download.
  */
-async function settleJava(context) {
+async function settleJava(context, minimum) {
   const storage = context.globalStorageUri.fsPath;
   fs.mkdirSync(storage, { recursive: true });
   const os = platformSelectors(process.platform, process.arch)?.os;
 
   const configured = workspace.getConfiguration('souther').get('server.java');
   const resolution = await resolveJava({
+    minimum,
     configured: configured && configured.length > 0 ? configured : undefined,
-    managed: managedJava(storage, REQUIRED_MAJOR, process.platform),
+    managed: managedJava(storage, minimum, process.platform),
     javaHome: process.env.JAVA_HOME ? javaExecutable(process.env.JAVA_HOME, os) : undefined,
   });
 
@@ -99,7 +114,7 @@ async function settleJava(context) {
       fail(`souther.server.java points at ${resolution.path}, which does not run`);
       return null;
     case 'configured-too-old':
-      fail(`souther.server.java points at Java ${resolution.major}; the server needs ${REQUIRED_MAJOR}`);
+      fail(`souther.server.java points at Java ${resolution.major}; the server needs ${minimum}`);
       return null;
     default:
       for (const candidate of resolution.tried) {
@@ -107,45 +122,45 @@ async function settleJava(context) {
           ? `No java at ${candidate.path} (${candidate.origin})`
           : `Java ${candidate.major} at ${candidate.path} (${candidate.origin}) is too old`);
       }
-      return offerDownload(storage);
+      return offerDownload(storage, minimum);
   }
 }
 
-async function offerDownload(storage) {
+async function offerDownload(storage, minimum) {
   const answer = await window.showInformationMessage(
-    `Souther needs Java ${REQUIRED_MAJOR} to run its language server. Download one now?`,
+    `Souther needs Java ${minimum} to run its language server. Download one now?`,
     'Download', 'Not now');
   if (answer !== 'Download') {
-    fail(`no Java ${REQUIRED_MAJOR} was found`);
-    explainManualSetup();
+    fail(`no Java ${minimum} was found`);
+    explainManualSetup(minimum);
     return null;
   }
 
   return window.withProgress(
-    { location: ProgressLocation.Notification, title: `Souther: downloading Java ${REQUIRED_MAJOR}` },
+    { location: ProgressLocation.Notification, title: `Souther: downloading Java ${minimum}` },
     async (progress) => {
       try {
         const javaPath = await downloadJre({
-          major: REQUIRED_MAJOR,
+          major: minimum,
           storageDir: storage,
           nodePlatform: process.platform,
           nodeArch: process.arch,
           report: (message) => progress.report({ message }),
         });
-        status.log(`Downloaded a Java ${REQUIRED_MAJOR} to ${javaPath}`);
-        return { path: javaPath, major: REQUIRED_MAJOR, origin: 'downloaded' };
+        status.log(`Downloaded a Java ${minimum} to ${javaPath}`);
+        return { path: javaPath, major: minimum, origin: 'downloaded' };
       } catch (error) {
         fail(`the Java download failed: ${error.message}`);
-        explainManualSetup();
+        explainManualSetup(minimum);
         return null;
       }
     });
 }
 
-function explainManualSetup() {
+function explainManualSetup(minimum) {
   status.log('');
-  status.log(`Install a Java ${REQUIRED_MAJOR} runtime yourself and the extension will find it:`);
-  status.log(`  https://adoptium.net/temurin/releases/?version=${REQUIRED_MAJOR}`);
+  status.log(`Install a Java ${minimum} runtime yourself and the extension will find it:`);
+  status.log(`  https://adoptium.net/temurin/releases/?version=${minimum}`);
   status.log('Put it on the PATH or in JAVA_HOME, or point souther.server.java at its java');
   status.log('executable. Then run "Souther: Restart Language Server".');
 }

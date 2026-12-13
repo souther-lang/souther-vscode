@@ -6,9 +6,6 @@
 
 const { execFile } = require('child_process');
 
-/** The server jar is built with `maven.compiler.release=25`, so an older runtime cannot load it. */
-const REQUIRED_MAJOR = 25;
-
 /**
  * The major version out of `java -XshowSettings:properties -version`. Reading the property is
  * steadier than parsing the `java version "..."` banner, whose shape has changed across releases.
@@ -53,16 +50,18 @@ async function probeJava(javaPath, run = runCommand) {
  *
  * The rest are tried in order — a runtime this extension downloaded earlier, JAVA_HOME, then the
  * PATH — and the first one new enough wins.
+ *
+ * `minimum` is the oldest Java feature release the server runs on, as the jar states it.
  */
 async function resolveJava(sources, probe = probeJava) {
-  const { configured, managed, javaHome, pathJava = 'java' } = sources;
+  const { minimum, configured, managed, javaHome, pathJava = 'java' } = sources;
 
   if (configured) {
     const major = await probe(configured);
     if (major === null) {
       return { kind: 'configured-unusable', path: configured };
     }
-    if (major < REQUIRED_MAJOR) {
+    if (major < minimum) {
       return { kind: 'configured-too-old', path: configured, major };
     }
     return { kind: 'ok', path: configured, origin: 'setting', major };
@@ -74,7 +73,7 @@ async function resolveJava(sources, probe = probeJava) {
       continue;
     }
     const major = await probe(path);
-    if (major !== null && major >= REQUIRED_MAJOR) {
+    if (major !== null && major >= minimum) {
       return { kind: 'ok', path, origin, major };
     }
     tried.push({ origin, path, major });
@@ -82,4 +81,4 @@ async function resolveJava(sources, probe = probeJava) {
   return { kind: 'not-found', tried };
 }
 
-module.exports = { REQUIRED_MAJOR, parseSpecificationVersion, probeJava, resolveJava, runCommand };
+module.exports = { parseSpecificationVersion, probeJava, resolveJava, runCommand };
