@@ -36,7 +36,7 @@ jobs:
         run: npm run fetch
 
       - name: Package the VSIX
-        run: npx @vscode/vsce package
+        run: npx --no -- vsce package
 
       - name: Upload the VSIX as a workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -60,20 +60,26 @@ jobs:
         with:
           files: '*.vsix'
 
+  # Holds the Open VSX token, so what it runs is the ovsx package-lock.json pins, installed with no
+  # install scripts, and never what the registry has newest at the time.
   open-vsx:
     needs: package
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: souther-vscode
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: souther-vscode
+
       - name: Publish to Open VSX
-        run: npx --yes ovsx publish --packagePath *.vsix --pat "$OVSX_PAT"
+        run: npx --no -- ovsx publish --packagePath *.vsix --pat "$OVSX_PAT"
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}

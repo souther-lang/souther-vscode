@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { assetsUrl, imageHome, javaExecutable, pickBinary, platformSelectors } from '../src/download.js';
+import { assetsUrl, downloadJre, imageHome, javaExecutable, pickBinary, platformSelectors } from '../src/download.js';
 
 describe('platformSelectors', () => {
   it('names the platforms Adoptium publishes for', () => {
@@ -40,6 +40,20 @@ describe('pickBinary', () => {
     assert.equal(pickBinary([]), null);
     assert.equal(pickBinary(undefined), null);
     assert.equal(pickBinary([{ binary: {} }]), null);
+  });
+});
+
+describe('downloadJre', () => {
+  it('refuses an asset Adoptium states no checksum for, before downloading it', async (t) => {
+    const asked = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      asked.push(String(url));
+      return { ok: true, json: async () => [{ binary: { package: { link: 'https://x/jre.tar.gz', name: 'jre.tar.gz' } } }] };
+    });
+    const storageDir = await mkdtemp(join(tmpdir(), 'souther-jre-'));
+    await assert.rejects(
+      () => downloadJre({ major: 25, storageDir, nodePlatform: 'linux', nodeArch: 'x64' }), /no checksum/);
+    assert.ok(!asked.includes('https://x/jre.tar.gz'), asked.join(', '));
   });
 });
 

@@ -55,6 +55,10 @@ async function probeJava(javaPath, run = runCommand) {
  */
 async function resolveJava(sources, probe = probeJava) {
   const { minimum, configured, managed, javaHome, pathJava = 'java' } = sources;
+  // Compared with no number, every major would pass.
+  if (!Number.isInteger(minimum)) {
+    throw new Error(`resolveJava was handed ${minimum} as the minimum Java feature release`);
+  }
 
   if (configured) {
     const major = await probe(configured);

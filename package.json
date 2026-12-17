@@ -96,7 +96,7 @@
         "souther.server.java": {
           "type": "string",
           "default": "",
-          "description": "The java executable used to launch the language server. Leave empty to use a Java 25 from JAVA_HOME or the PATH, or one the extension downloads."
+          "description": "The java executable used to launch the language server. Leave empty to use one from JAVA_HOME or the PATH as new as the server's jar states it needs, or one the extension downloads."
         }
       }
     }

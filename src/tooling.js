@@ -16,11 +16,14 @@ const LOCAL_ENTRY = 0x04034b50;
 
 /** The bytes of `name` in the zip `archive`, or null when it holds no such entry. */
 function entryOf(archive, name) {
-  // The end record is the last thing in the file, after a comment of at most 65535 bytes.
+  // The end record is the last thing in the file, followed only by a comment of at most 65535 bytes
+  // whose length it states. A signature inside that comment is not the record: the length it would
+  // state does not reach the end of the file.
   const earliest = Math.max(0, archive.length - 22 - 0xffff);
   let end = -1;
   for (let at = archive.length - 22; at >= earliest; at--) {
-    if (archive.readUInt32LE(at) === END_OF_DIRECTORY) {
+    if (archive.readUInt32LE(at) === END_OF_DIRECTORY
+        && at + 22 + archive.readUInt16LE(at + 20) === archive.length) {
       end = at;
       break;
     }
@@ -95,4 +98,12 @@ function toolingOf(jar) {
   return { minimum, jvmArgs };
 }
 
-module.exports = { entryOf, toolingOf };
+/**
+ * How `java` runs the server `jar` with what `toolingOf` read from it. The flags come before `-jar`:
+ * after it they would be the server's arguments, not the JVM's.
+ */
+function launchOf(java, tooling, jar) {
+  return { command: java, args: [...tooling.jvmArgs, '-jar', jar] };
+}
+
+module.exports = { entryOf, launchOf, toolingOf };

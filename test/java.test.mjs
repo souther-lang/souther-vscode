@@ -87,5 +87,11 @@ describe('resolveJava', () => {
       { minimum: 26, javaHome: '/home/java', pathJava: 'java' },
       probing({ '/home/java': 25, java: 26 }));
     assert.deepEqual(answer, { kind: 'ok', path: 'java', origin: 'path', major: 26 });
+    const configured = await resolveJava({ minimum: 26, configured: '/opt/java' }, probing({ '/opt/java': 25 }));
+    assert.deepEqual(configured, { kind: 'configured-too-old', path: '/opt/java', major: 25 });
+  });
+
+  it('refuses to judge without a minimum', async () => {
+    await assert.rejects(resolveJava({ configured: '/opt/java' }, probing({ '/opt/java': 8 })));
   });
 });

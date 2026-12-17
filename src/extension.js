@@ -11,7 +11,7 @@ const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
 const { initializationOptions } = require('./adequacy');
 const { resolveJava } = require('./java');
-const { toolingOf } = require('./tooling');
+const { launchOf, toolingOf } = require('./tooling');
 const { downloadJre, javaExecutable, managedJava, platformSelectors } = require('./download');
 const { Status } = require('./status');
 
@@ -48,7 +48,11 @@ async function start(context) {
   try {
     tooling = toolingOf(jar);
   } catch (error) {
-    fail(error.message);
+    // A jar of an older Souther may state nothing, and the way back is the bundled one.
+    const configured = workspace.getConfiguration('souther').get('server.jar');
+    fail(configured
+      ? `${error.message}. It is the jar souther.server.jar names; leave that setting empty to run the bundled server`
+      : error.message);
     return;
   }
 
@@ -57,12 +61,7 @@ async function start(context) {
     return;
   }
 
-  // The flags come before -jar: after it they would be the server's arguments, not the JVM's.
-  const run = {
-    command: java.path,
-    args: [...tooling.jvmArgs, '-jar', jar],
-    transport: TransportKind.stdio,
-  };
+  const run = { ...launchOf(java.path, tooling, jar), transport: TransportKind.stdio };
   client = new LanguageClient('souther', 'Souther Language Server', { run, debug: run }, {
     documentSelector: [{ scheme: 'file', language: 'souther' }],
     synchronize: { fileEvents: workspace.createFileSystemWatcher('**/*.sou') },
