@@ -6,5 +6,6 @@ scripts/**
 **/*.map
 demo.sou
 package-lock.json
+.fetched.json
 .gitignore
 .vscodeignore

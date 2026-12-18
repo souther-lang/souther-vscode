@@ -21,7 +21,7 @@
     "sou"
   ],
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages"
@@ -32,7 +32,7 @@
     "fetch": "node scripts/fetch-artifacts.mjs",
     "test": "node --test",
     "package": "vsce package",
-    "vscode:prepublish": "node -e \"['server/souther-lsp.jar','syntaxes/souther.tmLanguage.json'].forEach(f => require('fs').accessSync(f))\""
+    "vscode:prepublish": "node scripts/check-artifacts.mjs"
   },
   "activationEvents": [
     "onLanguage:souther",
@@ -96,16 +96,17 @@
         "souther.server.java": {
           "type": "string",
           "default": "",
-          "description": "The java executable used to launch the language server. Leave empty to use a Java 25 from JAVA_HOME or the PATH, or one the extension downloads."
+          "description": "The java executable used to launch the language server. Leave empty to use one from JAVA_HOME or the PATH as new as the server's jar states it needs, or one the extension downloads."
         }
       }
     }
   },
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "9.0.1"
   },
   "devDependencies": {
     "@vscode/vsce": "^3.2.1",
-    "ovsx": "^0.10.1"
+    "ovsx": "^0.10.1",
+    "semver": "7.8.5"
   }
 }

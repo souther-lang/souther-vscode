@@ -9,15 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  # On Windows too: paths, drives and how a process finds its command differ there, and the
+  # extension runs there.
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      # This job runs code npm installed, so its checkout leaves no token in .git/config.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          node-version: '20'
+          persist-credentials: false
+      # The Node the oldest VS Code that engines.vscode admits runs the extension on, so what the
+      # extension and the packages it ships use of Node is held to it; test/engines.test.mjs holds the
+      # file to engines.vscode.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .github/host-node-version
           cache: npm
       - run: npm ci
       # The java resolution and the Adoptium URL building are plain functions, so they are tested
-      # without an editor. Nothing here reaches the network.
+      # without an editor. Nothing here reaches the network. The tests take seconds; a run that
+      # outlasts the limit hangs on a server process.
       - run: npm test
+        timeout-minutes: 5

@@ -1,6 +1,7 @@
 # Fetched from a Souther release by `npm run fetch`, not committed here.
 server/
 syntaxes/
+.fetched.json
 
 node_modules/
 *.vsix

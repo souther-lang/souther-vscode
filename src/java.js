@@ -6,9 +6,6 @@
 
 const { execFile } = require('child_process');
 
-/** The server jar is built with `maven.compiler.release=25`, so an older runtime cannot load it. */
-const REQUIRED_MAJOR = 25;
-
 /**
  * The major version out of `java -XshowSettings:properties -version`. Reading the property is
  * steadier than parsing the `java version "..."` banner, whose shape has changed across releases.
@@ -25,45 +22,89 @@ function parseSpecificationVersion(output) {
   return Number.isInteger(major) ? major : null;
 }
 
-/** Runs a command and hands back stdout and stderr joined, whatever the exit status. */
-function runCommand(command, args) {
+/**
+ * Runs a command in the directory `cwd` and hands back stdout and stderr joined, whatever the exit
+ * status. A command that cannot be started at all fails too, whether node says so by an error or by
+ * throwing, as it does for a Windows `.cmd` it will not run without a shell.
+ */
+function runCommand(command, args, cwd, exec = execFile) {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout: 10_000 }, (error, stdout, stderr) => {
-      resolve({ failed: Boolean(error), output: `${stdout ?? ''}${stderr ?? ''}` });
-    });
+    try {
+      exec(command, args, { timeout: 10_000, cwd }, (error, stdout, stderr) => {
+        resolve({ failed: Boolean(error), output: `${stdout ?? ''}${stderr ?? ''}` });
+      });
+    } catch (error) {
+      resolve({ failed: true, output: error.message });
+    }
   });
 }
 
-/** The major version of the runtime at `javaPath`, or null when it cannot be run or read. */
-async function probeJava(javaPath, run = runCommand) {
+const SETTINGS = ['-XshowSettings:properties', '-version'];
+
+/**
+ * What the runtime at `javaPath` is, started with `jvmArgs`, the flags the server is launched with:
+ * `{ major }`, its major version, null when it cannot be run or read; and `refuses`, what it said,
+ * when it runs but not with those flags. Whether a JVM takes a flag depends on its build as well as
+ * its version, so it is asked with them. `run` runs it; the extension's runs it in the directory the
+ * server is launched in, so a bare `java` is the same file for the probe and the launch.
+ */
+async function probeJava(javaPath, jvmArgs, run = runCommand) {
   if (!javaPath) {
-    return null;
+    return { major: null };
   }
-  const { failed, output } = await run(javaPath, ['-XshowSettings:properties', '-version']);
-  // `-version` exits 0 on every supported runtime; a failure means the path is not a java at all.
-  return failed ? null : parseSpecificationVersion(output);
+  // `-version` exits 0 on every supported runtime that takes the flags.
+  const asked = await run(javaPath, [...jvmArgs, ...SETTINGS]);
+  if (!asked.failed) {
+    return { major: parseSpecificationVersion(asked.output) };
+  }
+  if (jvmArgs.length === 0) {
+    return { major: null };
+  }
+  const bare = await run(javaPath, SETTINGS);
+  const major = bare.failed ? null : parseSpecificationVersion(bare.output);
+  return major === null ? { major } : { major, refuses: whatItSaid(asked.output) };
+}
+
+/**
+ * The first line a JVM that would not start wrote of why. A JVM first says which options it picked
+ * up from the environment (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS), whatever happens.
+ */
+function whatItSaid(output) {
+  return output.split(/\r?\n/).map((line) => line.trim())
+    .find((line) => line !== '' && !line.startsWith('Picked up ')) ?? 'it did not say why';
 }
 
 /**
  * Picks the runtime to launch the server with.
  *
  * `configured` is the user's `souther.server.java`. It is never silently passed over: when it is set
- * but too old, the answer says so rather than falling through to another runtime, because quietly
- * running a different java than the one that was asked for is worse than stopping.
+ * but does not fit, the answer says why rather than falling through to another runtime, because
+ * quietly running a different java than the one that was asked for is worse than stopping.
  *
  * The rest are tried in order — a runtime this extension downloaded earlier, JAVA_HOME, then the
- * PATH — and the first one new enough wins.
+ * PATH — and the first one that fits wins.
+ *
+ * `minimum` is the oldest Java feature release the server runs on, as the jar states it. `probe`
+ * answers as `probeJava` does, asking with the flags the jar states. A runtime fits when it runs, is
+ * `minimum` or newer, and takes those flags.
  */
-async function resolveJava(sources, probe = probeJava) {
-  const { configured, managed, javaHome, pathJava = 'java' } = sources;
+async function resolveJava(sources, probe) {
+  const { minimum, configured, managed, javaHome, pathJava = 'java' } = sources;
+  // Compared with no number, every major would pass.
+  if (!Number.isInteger(minimum)) {
+    throw new Error(`resolveJava was handed ${minimum} as the minimum Java feature release`);
+  }
 
   if (configured) {
-    const major = await probe(configured);
+    const { major, refuses } = await probe(configured);
     if (major === null) {
       return { kind: 'configured-unusable', path: configured };
     }
-    if (major < REQUIRED_MAJOR) {
+    if (major < minimum) {
       return { kind: 'configured-too-old', path: configured, major };
+    }
+    if (refuses !== undefined) {
+      return { kind: 'configured-refuses', path: configured, major, refuses };
     }
     return { kind: 'ok', path: configured, origin: 'setting', major };
   }
@@ -73,13 +114,13 @@ async function resolveJava(sources, probe = probeJava) {
     if (!path) {
       continue;
     }
-    const major = await probe(path);
-    if (major !== null && major >= REQUIRED_MAJOR) {
-      return { kind: 'ok', path, origin, major };
+    const probed = await probe(path);
+    if (probed.major !== null && probed.major >= minimum && probed.refuses === undefined) {
+      return { kind: 'ok', path, origin, major: probed.major };
     }
-    tried.push({ origin, path, major });
+    tried.push({ origin, path, ...probed });
   }
   return { kind: 'not-found', tried };
 }
 
-module.exports = { REQUIRED_MAJOR, parseSpecificationVersion, probeJava, resolveJava, runCommand };
+module.exports = { parseSpecificationVersion, probeJava, resolveJava, runCommand };
