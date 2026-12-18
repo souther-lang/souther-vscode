@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseSpecificationVersion, resolveJava, runCommand } from '../src/java.js';
+import { parseSpecificationVersion, probeJava, resolveJava, runCommand } from '../src/java.js';
 
 // `java -XshowSettings:properties -version` prints the properties indented, on stderr.
 const settings = (version) => `Property settings:
@@ -28,8 +28,34 @@ describe('parseSpecificationVersion', () => {
   });
 });
 
-/** A probe that answers from a table of paths, and null for anything else. */
-const probing = (versions) => async (path) => versions[path] ?? null;
+describe('probeJava', () => {
+  const FLAG = '-XX:+UseCompactObjectHeaders';
+  /** Runs a java of `version` that takes `FLAG` when `takes`, as `runCommand` answers. */
+  const java = (version, takes) => async (path, args) => (args.includes(FLAG) && !takes
+    ? { failed: true, output: `Picked up JAVA_TOOL_OPTIONS: -Dx=1\nUnrecognized VM option 'UseCompactObjectHeaders'\nError: Could not create the Java Virtual Machine.\n` }
+    : { failed: false, output: settings(version) });
+
+  it('asks with the flags, and says why a java that runs would not with them, past the options it picked up', async () => {
+    assert.deepEqual(await probeJava('java', [FLAG], java('25', true)), { major: 25 });
+    assert.deepEqual(await probeJava('java', [FLAG], java('25', false)),
+      { major: 25, refuses: "Unrecognized VM option 'UseCompactObjectHeaders'" });
+  });
+
+  it('is null for what does not run at all', async () => {
+    const fails = async () => ({ failed: true, output: 'not found' });
+    assert.deepEqual(await probeJava('java', [FLAG], fails), { major: null });
+    assert.deepEqual(await probeJava('java', [], fails), { major: null });
+  });
+});
+
+/**
+ * A probe that answers from a table of paths: a major, or `{ major, refuses }` for one that does
+ * not take the flags; nothing runs at any other path.
+ */
+const probing = (versions) => async (path) => {
+  const answer = versions[path] ?? null;
+  return answer !== null && typeof answer === 'object' ? answer : { major: answer };
+};
 
 describe('resolveJava', () => {
   it('takes the first candidate that is new enough', async () => {
@@ -69,6 +95,18 @@ describe('resolveJava', () => {
       { minimum: 25, configured: '/opt/java', managed: '/managed/java' },
       probing({ '/opt/java': 21, '/managed/java': 25 }));
     assert.deepEqual(answer, { kind: 'configured-too-old', path: '/opt/java', major: 21 });
+  });
+
+  it('passes over candidates that do not take the flags, and refuses a setting that does not', async () => {
+    const refusing = { major: 25, refuses: 'Unrecognized VM option' };
+    const answer = await resolveJava(
+      { minimum: 25, javaHome: '/home/java', pathJava: 'java' },
+      probing({ '/home/java': refusing, java: 25 }));
+    assert.deepEqual(answer, { kind: 'ok', path: 'java', origin: 'path', major: 25 });
+    const configured = await resolveJava(
+      { minimum: 25, configured: '/opt/java', managed: '/managed/java' },
+      probing({ '/opt/java': refusing, '/managed/java': 25 }));
+    assert.deepEqual(configured, { kind: 'configured-refuses', path: '/opt/java', ...refusing });
   });
 
   it('refuses an explicit setting that does not run', async () => {

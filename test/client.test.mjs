@@ -77,7 +77,8 @@ const { ownedClient, quietWriter } = require('../src/client.js');
  * that in place of an answer; `exits` exits at once; `silent` never answers; `stubborn` says
  * `stubborn` and its pid on stderr, never answers, and outlives SIGTERM and the end of its input;
  * `wrapper` runs a `stubborn` one as its child on its own stdin and stdout, as a wrapper script runs
- * a JVM, passes on what that says on stderr, and exits.
+ * a JVM, passes on what that says on stderr, and exits; `wrapperStays` runs one on its own stdio
+ * and stays.
  */
 function server(mode) {
   const send = (message, then) => {
@@ -92,6 +93,11 @@ function server(mode) {
     const child = require('child_process').spawn(process.execPath, ['-e', `(${server})('stubborn')`],
       { stdio: ['inherit', 'inherit', 'pipe'] });
     child.stderr.once('data', (data) => process.stderr.write(data, () => process.exit(0)));
+    return;
+  }
+  if (mode === 'wrapperStays') {
+    require('child_process').spawn(process.execPath, ['-e', `(${server})('stubborn')`], { stdio: 'inherit' });
+    setInterval(() => {}, 1000);
     return;
   }
   if (mode === 'stubborn') {
@@ -189,6 +195,16 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 const ended = (child) => child.exitCode !== null || child.signalCode !== null;
 
+/** Whether a process `pid` names is there, ended and not yet reaped included. */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Answers once `holds()`, failing instead once the test `t` has run out of time. */
 async function until(t, holds) {
   while (!holds()) {
@@ -208,6 +224,34 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.deepEqual([spawned.length, endedWhenAnswered, watcher.disposed, said], [1, true, true, []]);
   });
 
+  it('lets go of what it was handed when it cannot be made', () => {
+    const watcher = { disposed: false, dispose() { this.disposed = true; } };
+    const unreadable = { get documentSelector() { throw new Error('unreadable'); } };
+    assert.throws(() => ownedClient({ command: process.execPath, args: [] }, unreadable, { appendLine() {} }, { owns: [watcher] }), /unreadable/);
+    assert.equal(watcher.disposed, true);
+  });
+
+  it('lets go of all it owns though one fails to be let go of, and answers', async () => {
+    const watcher = { disposed: false, dispose() { this.disposed = true; } };
+    const { client, said } = clientOf('silent', { owns: [{ dispose() { throw new Error('busy'); } }, watcher] });
+    await client.abandon();
+    assert.deepEqual([watcher.disposed, said], [true, ['disposing what the language client held failed: busy']]);
+  });
+
+  it('ends every process a running server started', async (t) => {
+    const { client, said } = clientOf('wrapperStays');
+    const failed = assert.rejects(client.start());
+    let stubborn;
+    await until(t, () => (stubborn = said.join('').match(/stubborn (\d+)/)));
+    started.pids.push(Number(stubborn[1]));
+    await client.abandon();
+    await failed;
+    // Ended by then, though perhaps not yet reaped.
+    await until(t, () => !alive(Number(stubborn[1])));
+  });
+
+  // On Windows a process the server started that outlives it is out of reach, and ends when its
+  // input does; this one does not.
   it('ends every process a server started, though one outlives SIGTERM and the server itself has exited', { skip: process.platform === 'win32' }, async (t) => {
     const { client, said } = clientOf('wrapper');
     const failed = assert.rejects(client.start());
@@ -217,15 +261,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     // The connection closes with the wrapper's input, and the start fails.
     await failed;
     await client.abandon();
-    const alive = () => {
-      try {
-        process.kill(Number(stubborn[1]), 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    await until(t, () => !alive());
+    await until(t, () => !alive(Number(stubborn[1])));
   });
 
   it('says why a server could not be started, and is abandoned at once', async () => {

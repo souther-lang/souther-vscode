@@ -1,8 +1,8 @@
 // Holds src/launches.js to its rules: a restart is never held up by a launch it supersedes, a
 // superseded launch says nothing and keeps no client, two clients' servers never run at once, a
-// client's server is ended whatever state the client is in, and a server that went away after it
-// ran is started again from the same plan unless servers went away too often lately. Each case is
-// the one that tells one of them apart.
+// client's server is ended whatever state the client is in and held until it has, every start
+// answers, and a server that went away after it ran is started again, settling what to run anew,
+// unless servers went away too often lately. Each case is the one that tells one of them apart.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -46,6 +46,9 @@ class FakeClient {
   }
 
   abandon() {
+    if (this.endsAt) {
+      return this.endsAt.then(() => this.world.alive.delete(this.name));
+    }
     return new Promise((resolve) => setImmediate(() => {
       this.gone?.reject(new Error('the server went away'));
       this.world.alive.delete(this.name);
@@ -53,6 +56,9 @@ class FakeClient {
     }));
   }
 }
+
+/** How long the launches below let a server take to end before they say it has not. */
+const PATIENCE = 1000;
 
 /**
  * Launches whose `prepare` answers from `plans`, one per start, and what they said; the time they
@@ -63,6 +69,7 @@ function launchesOf(plans) {
   const launches = new Launches({
     prepare: (live) => plans.shift()(live, world),
     now: () => world.time,
+    patience: PATIENCE,
     say: {
       starting: () => world.said.push('starting'),
       failed: (reason) => world.said.push(`failed ${reason}`),
@@ -73,12 +80,12 @@ function launchesOf(plans) {
 }
 
 /**
- * A plan for clients called `name`, which `world.clients` holds by its name once one is made: the
- * last one, when the plan makes more than one.
+ * A plan for a client called `name`, which `world.clients` holds by its name once it is made; the
+ * server of one abandoned ends when `endsAt` settles, if it is given.
  */
-const runs = (name, handshake = Promise.resolve()) => async (live, world) => ({
+const runs = (name, handshake = Promise.resolve(), { endsAt } = {}) => async (live, world) => ({
   client: (owner) => {
-    world.clients[name] = new FakeClient(name, world, handshake, owner);
+    world.clients[name] = Object.assign(new FakeClient(name, world, handshake, owner), { endsAt });
     return world.clients[name];
   },
   ready: name,
@@ -93,7 +100,7 @@ const restarted = async () => {
 };
 
 describe('Launches', { timeout: 1000 }, () => {
-  it('starts again past launches waiting on a question, which then say nothing and make no client', async () => {
+  it('starts again past launches waiting on a question, which answer then, and later say nothing and make no client', async () => {
     const question = deferred();
     const { launches, world } = launchesOf([
       async () => {
@@ -106,9 +113,9 @@ describe('Launches', { timeout: 1000 }, () => {
       },
       runs('third'),
     ]);
-    launches.start();
-    launches.start();
+    const superseded = [launches.start(), launches.start()];
     await launches.start();
+    await Promise.all(superseded);
     question.resolve();
     await settle();
     assert.deepEqual([[...world.alive], world.most, world.said], [['third'], 1, ['ready third']]);
@@ -157,8 +164,8 @@ describe('Launches', { timeout: 1000 }, () => {
     assert.deepEqual(world.said, ['failed the language server did not start: no']);
   });
 
-  it('starts again from the same plan the current server that went away, and only that one', async () => {
-    const { launches, world } = launchesOf([runs('first'), runs('second')]);
+  it('starts again the current server that went away, settling what to run anew, and only that one', async () => {
+    const { launches, world } = launchesOf([runs('first'), runs('second'), runs('again')]);
     await launches.start();
     const { first } = world.clients;
     await launches.start();
@@ -166,11 +173,38 @@ describe('Launches', { timeout: 1000 }, () => {
     world.clients.second.wentAway();
     await restarted();
     assert.deepEqual([[...world.alive], world.most, world.said],
-      [['second'], 1, ['ready first', 'ready second', 'starting', 'ready second']]);
+      [['again'], 1, ['ready first', 'ready second', 'starting', 'ready again']]);
+  });
+
+  it('says a client that could not be made did not start, and holds nothing', async () => {
+    const { launches, world } = launchesOf([async () => ({ client: () => { throw new Error('no client'); }, ready: 'never' })]);
+    await launches.start();
+    assert.deepEqual([world.said, launches.holding.size], [['failed the language server did not start: no client'], 0]);
+  });
+
+  it('holds a client whose server is slow to end until it has, says so only once it is late, and makes the next only then', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const end = deferred();
+    const { launches, world } = launchesOf([runs('quick'), runs('slow', undefined, { endsAt: end.promise }), runs('next')]);
+    await launches.start();
+    await launches.start();
+    t.mock.timers.tick(PATIENCE);
+    const next = launches.start();
+    await settle();
+    t.mock.timers.tick(PATIENCE);
+    const meanwhile = [...world.alive];
+    end.resolve();
+    await next;
+    assert.deepEqual([meanwhile, [...world.alive], world.said], [['slow'], ['next'], [
+      'ready quick',
+      'ready slow',
+      'failed the language server has not ended, and none starts until it has; end its java process',
+      'ready next',
+    ]]);
   });
 
   it(`gives up on servers that went away more than ${RESTARTS} times within the window, counting only those`, async () => {
-    const { launches, world } = launchesOf([runs('server')]);
+    const { launches, world } = launchesOf(Array.from({ length: 10 }, () => runs('server')));
     await launches.start();
     // Four early ones, then one a window after the first, then four more: only the last five are
     // within a window of each other.

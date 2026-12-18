@@ -22,7 +22,7 @@ let launches;
 /** The first workspace folder the running launch read its settings against. */
 let readAgainst;
 
-async function activate(context) {
+function activate(context) {
   status = new Status();
   launches = new Launches({
     prepare: (live) => prepare(context, live),
@@ -50,7 +50,9 @@ async function activate(context) {
       }
     }),
   );
-  await start();
+  // Not waited on: a start may wait on the user's answer to a question, and the extension is active
+  // without the server. The status says how the start goes.
+  start();
 }
 
 /** Starts the server in place of the one running, if any. */
@@ -87,7 +89,7 @@ async function prepare(context, live) {
   }
 
   const where = runIn(context);
-  const java = await settleJava(context, tooling.minimum, where, live, log);
+  const java = await settleJava(context, tooling, where, live, log);
   if (!java) {
     return undefined;
   }
@@ -146,10 +148,11 @@ function runIn(context) {
 /**
  * The java to launch with. An explicit `souther.server.java` that cannot run the server is refused
  * rather than passed over — silently running some other runtime would hide the misconfiguration.
- * When nothing on the machine fits, the user is offered a download. Undefined when the launch
+ * When nothing on the machine fits, the user is offered a download. A java fits when it is the
+ * jar's `minimum` or newer and starts with the flags the jar states. Undefined when the launch
  * stopped being `live` while the user was asked or the download ran. `log` writes to the output.
  */
-async function settleJava(context, minimum, where, live, log) {
+async function settleJava(context, { minimum, jvmArgs }, where, live, log) {
   const storage = context.globalStorageUri.fsPath;
   fs.mkdirSync(storage, { recursive: true });
   const os = platformSelectors(process.platform, process.arch)?.os;
@@ -164,7 +167,7 @@ async function settleJava(context, minimum, where, live, log) {
   } catch (error) {
     throw new Refusal(error.message);
   }
-  const probe = (java) => probeJava(java, (command, args) => runCommand(command, args, where));
+  const probe = (java) => probeJava(java, jvmArgs, (command, args) => runCommand(command, args, where));
   const resolution = await resolveJava({
     minimum,
     configured,
@@ -182,14 +185,37 @@ async function settleJava(context, minimum, where, live, log) {
       throw new Refusal(`souther.server.java points at ${resolution.path}, which does not run`);
     case 'configured-too-old':
       throw new Refusal(`souther.server.java points at Java ${resolution.major}; the server needs ${minimum}`);
-    default:
+    case 'configured-refuses':
+      throw new Refusal(`souther.server.java points at a Java ${resolution.major} that does not start with ${jvmArgs.join(' ')}, which the server needs: ${resolution.refuses}`);
+    default: {
       for (const candidate of resolution.tried) {
-        log(candidate.major === null
-          ? `No java at ${candidate.path} (${candidate.origin})`
-          : `Java ${candidate.major} at ${candidate.path} (${candidate.origin}) is too old`);
+        log(whyNot(candidate, { minimum, jvmArgs }));
       }
-      return offerDownload(storage, minimum, probe, live, log);
+      // New enough but not taking the flags: a download is of a Java like the one this extension
+      // downloaded before, so that one turning them down is not met by downloading it again.
+      const refusing = resolution.tried.filter(({ major }) => major !== null && major >= minimum);
+      const downloaded = refusing.find(({ origin }) => origin === 'managed');
+      if (downloaded) {
+        explainManualSetup(minimum, log);
+        throw new Refusal(`the Java this extension downloaded does not fit: ${whyNot(downloaded, { minimum, jvmArgs })}`);
+      }
+      const wanted = refusing.length === 0
+        ? `Java ${minimum}`
+        : `a Java ${minimum} that starts with ${jvmArgs.join(' ')}, which none here does`;
+      return offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live, log);
+    }
   }
+}
+
+/** Why a java `probeJava` answered for does not fit what the jar states. */
+function whyNot({ path: at, origin, major, refuses }, { minimum, jvmArgs }) {
+  if (major === null) {
+    return `No java at ${at} (${origin})`;
+  }
+  if (major < minimum) {
+    return `Java ${major} at ${at} (${origin}) is too old`;
+  }
+  return `Java ${major} at ${at} (${origin}) does not start with ${jvmArgs.join(' ')}: ${refuses}`;
 }
 
 /**
@@ -200,21 +226,21 @@ async function settleJava(context, minimum, where, live, log) {
 const offers = new Map();
 
 /**
- * Offers to download a Java `minimum`, and hands it on only once `probe` says it is one. A launch
- * that comes while an offer for the same major is open — its question or its download — is not
- * asked again and takes that offer's answer. An answer or a download that ends after the launch
- * stopped being `live` hands nothing on and says nothing.
+ * Offers to download a Java `minimum`, saying the server needs `wanted`, and hands it on only once
+ * `probe` says it fits. A launch that comes while an offer for the same major is open — its question
+ * or its download — is not asked again and takes that offer's answer. An answer or a download that
+ * ends after the launch stopped being `live` hands nothing on and says nothing.
  */
-async function offerDownload(storage, minimum, probe, live, log) {
+async function offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live, log) {
   // Superseded while it looked for a java: the question is not its to ask.
   if (!live()) {
     return undefined;
   }
   let javaPath;
-  let major;
+  let probed;
   try {
-    javaPath = await offerOnce(storage, minimum);
-    major = javaPath === undefined ? undefined : await probe(javaPath);
+    javaPath = await offerOnce(storage, minimum, wanted);
+    probed = javaPath === undefined ? undefined : await probe(javaPath);
   } catch (error) {
     if (!live()) {
       return undefined;
@@ -227,22 +253,23 @@ async function offerDownload(storage, minimum, probe, live, log) {
   }
   if (javaPath === undefined) {
     explainManualSetup(minimum, log);
-    throw new Refusal(`no Java ${minimum} was found`);
+    throw new Refusal(`the server needs ${wanted}`);
   }
-  if (major === null || major < minimum) {
+  const { major, refuses } = probed;
+  if (major === null || major < minimum || refuses !== undefined) {
     explainManualSetup(minimum, log);
-    throw new Refusal(`the downloaded java at ${javaPath} ${major === null ? 'does not run' : `is Java ${major}`}; the server needs ${minimum}`);
+    throw new Refusal(`the downloaded java does not fit: ${whyNot({ path: javaPath, origin: 'downloaded', major, refuses }, { minimum, jvmArgs })}`);
   }
   log(`Downloaded a Java ${major} to ${javaPath}`);
   return { path: javaPath, major, origin: 'downloaded' };
 }
 
-/** The open offer for a Java `major`, or a new one. */
-function offerOnce(storage, major) {
+/** The open offer for a Java `major`, or a new one saying the server needs `wanted`. */
+function offerOnce(storage, major, wanted) {
   if (!offers.has(major)) {
     offers.set(major, (async () => {
       const answer = await window.showInformationMessage(
-        `Souther needs Java ${major} to run its language server. Download one now?`,
+        `Souther needs ${wanted} to run its language server. Download one now?`,
         'Download', 'Not now');
       if (answer !== 'Download') {
         return undefined;

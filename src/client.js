@@ -4,11 +4,19 @@
 // the client reaches the user.
 //
 // The server keeps nothing it would have to write out before it ends, so it is ended outright, with
-// every process it started: a java given as a wrapper script runs the JVM as its child.
+// every process it started: a java given as a wrapper runs the JVM as its child. On POSIX the server
+// leads a process group of its own and the group is killed; on Windows the tree under the server is
+// killed while the server runs. A process it started that outlives it on Windows, out of the tree's
+// reach, holds a pipe whose other end is closed: souther-lsp ends when its input does.
+//
+// This reads what the library does inside — the promise of a start under way, the order a close is
+// handled in, the reader's timer — so package.json names one version of it, the one
+// test/client.test.mjs runs against.
 
 'use strict';
 
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
+const path = require('path');
 const {
   CloseAction, ErrorAction, LanguageClient, State, StreamMessageReader, StreamMessageWriter,
 } = require('vscode-languageclient/node');
@@ -21,7 +29,7 @@ const {
  * spawns a process as `child_process.spawn` does.
  */
 function ownedClient(run, clientOptions, channel, { owns = [], wentAway = () => {}, start = spawn } = {}) {
-  const own = { abandoned: false, ran: false, process: undefined, closed: undefined, done: false };
+  const own = { abandoned: false, ran: false, process: undefined, closed: undefined, done: false, killing: false };
 
   // The library calls this in the same turn as `start()`, so there is a process to end from then on.
   const server = async () => {
@@ -64,15 +72,25 @@ function ownedClient(run, clientOptions, channel, { owns = [], wentAway = () => 
     if (!child || child.pid === undefined || own.done) {
       return;
     }
+    if (process.platform === 'win32') {
+      // Not once it has exited, when its id may name another process; what it started ends when its
+      // input does.
+      if (own.killing || child.exitCode !== null || child.signalCode !== null) return;
+      own.killing = true;
+      // By its full path: a bare command is looked up in the working directory first on Windows.
+      const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+      execFile(taskkill, ['/pid', String(child.pid), '/t', '/f'], (error) => {
+        // The server has exited already, or taskkill could not run: Node kills no process that
+        // has exited.
+        if (error) child.kill();
+      });
+      return;
+    }
     try {
-      if (process.platform === 'win32') {
-        // Node signals no process that has exited.
-        child.kill();
-      } else {
-        // Its group, whether or not it has exited itself: a process it started still holds its
-        // stdio, and the group's id is not given to another while a member lives.
-        process.kill(-child.pid, 'SIGKILL');
-      }
+      // Its group, whether or not it has exited itself: a process it started still holds its
+      // stdio, and the group's id is not given to another while a member lives. One that left the
+      // group and alone holds the stdio ends when its input does.
+      process.kill(-child.pid, 'SIGKILL');
     } catch {
       // The group is gone already.
     }
@@ -107,55 +125,79 @@ function ownedClient(run, clientOptions, channel, { owns = [], wentAway = () => 
       return stopping;
     }
 
-    /** Answers once the server's process, if one was started, has closed. */
+    /**
+     * Answers once the server's process, if one was started, has closed, and only then: the owner
+     * lets another server start on that answer. It never fails.
+     */
     abandon() {
       own.abandoned = true;
       end();
-      for (const disposable of owns) disposable.dispose();
-      owns.length = 0;
+      letGo();
       return own.closed ?? Promise.resolve();
     }
   }
 
-  const client = new Client('souther', 'Souther Language Server', server, {
-    ...clientOptions,
-    // A message is handled a turn after it is read; one read before the client was abandoned is
-    // dropped when its turn comes, so nothing an abandoned server sent reaches the user.
-    connectionOptions: {
-      ...clientOptions.connectionOptions,
-      messageStrategy: {
-        handleMessage: (message, next) => {
-          if (!own.abandoned) next(message);
-        },
-      },
-    },
-    // A failed handshake fails the start, which the launch says.
-    initializationFailedHandler: () => false,
-    errorHandler: {
-      // A connection that errs — a write to a server that has gone, or a server that answers
-      // nonsense — is of no more use, and its server is ended; the close that follows is a server
-      // that went away like any other.
-      error: () => {
-        end();
-        return { action: ErrorAction.Continue, handled: true };
-      },
-      // A server whose connection closed is of no more use either. It is said to have gone once its
-      // process has closed and the library has written of the close, so both are in the output.
-      closed: () => {
-        end();
-        if (own.ran) {
-          own.closed.then(() => setImmediate(() => {
-            if (!own.abandoned) wentAway();
-          }));
-        }
-        return { action: CloseAction.DoNotRestart, message: 'The connection to the language server closed.', handled: true };
-      },
-    },
-  });
+  // What it owns is its from the call on: a client that cannot be made lets go of it too.
+  let client;
+  try {
+    client = makeClient(Client);
+  } catch (error) {
+    letGo();
+    throw error;
+  }
   client.onDidChangeState(({ newState }) => {
     if (newState === State.Running) own.ran = true;
   });
   return client;
+
+  function letGo() {
+    for (const disposable of owns.splice(0)) {
+      try {
+        disposable.dispose();
+      } catch (error) {
+        channel.appendLine(`disposing what the language client held failed: ${error.message}`);
+      }
+    }
+  }
+
+  function makeClient(Client) {
+    return new Client('souther', 'Souther Language Server', server, {
+      ...clientOptions,
+      // A message is handled a turn after it is read; one read before the client was abandoned is
+      // dropped when its turn comes, so nothing an abandoned server sent reaches the user.
+      connectionOptions: {
+        ...clientOptions.connectionOptions,
+        messageStrategy: {
+          handleMessage: (message, next) => {
+            if (!own.abandoned) next(message);
+          },
+        },
+      },
+      // A failed handshake fails the start, which the launch says.
+      initializationFailedHandler: () => false,
+      errorHandler: {
+        // A connection that errs — a write to a server that has gone, or a server that answers
+        // nonsense — is of no more use, and its server is ended; the close that follows is a
+        // server that went away like any other.
+        error: () => {
+          end();
+          return { action: ErrorAction.Continue, handled: true };
+        },
+        // A server whose connection closed is of no more use either. It is said to have gone once
+        // its process has closed and the library has written of the close, so both are in the
+        // output.
+        closed: () => {
+          end();
+          if (own.ran) {
+            own.closed.then(() => setImmediate(() => {
+              if (!own.abandoned) wentAway();
+            }));
+          }
+          return { action: CloseAction.DoNotRestart, message: 'The connection to the language server closed.', handled: true };
+        },
+      },
+    });
+  }
 }
 
 /**
