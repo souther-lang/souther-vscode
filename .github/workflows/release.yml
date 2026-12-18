@@ -56,41 +56,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only for scripts/attach-to-release.sh; nothing from npm is installed or run here.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: souther-vscode
+          path: ${{ runner.temp }}/vsix
 
-      # A VSIX the release holds may be the one Open VSX and the Marketplace have, and a package
-      # built again is not the same bytes (the zip carries the time it was made). So an asset of
-      # that name is never replaced, and the release is published even when it was a draft holding
-      # the VSIX already.
-      - name: Attach the VSIX to the GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          files: '*.vsix'
-          overwrite_files: false
-
-      # What Open VSX is given is this VSIX, so it goes on only when the release, as it is now,
-      # is published and holds this VSIX with these bytes. A release that held other bytes kept
-      # them, and this stops the run.
-      - name: Hold the release to this VSIX
+      # What Open VSX is given is this VSIX, so the release is published only once it holds this
+      # VSIX with these bytes, and an asset it holds is never replaced (scripts/attach-to-release.sh).
+      - name: Attach the VSIX to the GitHub Release, and publish it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
           shopt -s nullglob
-          built=(*.vsix)
+          built=("$RUNNER_TEMP"/vsix/*.vsix)
           [[ ${#built[@]} -eq 1 ]] || { echo "::error::the package made ${#built[@]} VSIX files"; exit 1; }
-          name="${built[0]}"
-          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
-          [[ "$draft" == false ]] || { echo "::error::the release $TAG is a draft"; exit 1; }
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/held"
-          if ! cmp -s "$name" "$RUNNER_TEMP/held/$name"; then
-            echo "::error::the release holds a $name with other bytes than this run made, and keeps them"
-            exit 1
-          fi
-          echo "the release $TAG is published and holds $name with the bytes this run made"
+          scripts/attach-to-release.sh "$TAG" "${built[0]}"
 
   # Holds the Open VSX token, so what it runs is the ovsx package-lock.json pins, installed with no
   # install scripts, and never what the registry has newest at the time.
@@ -117,6 +103,7 @@ jobs:
           name: souther-vscode
 
       - name: Publish to Open VSX
-        run: npx --no -- ovsx publish --packagePath *.vsix --pat "$OVSX_PAT"
+        # ovsx reads the token from OVSX_PAT itself.
+        run: npx --no -- ovsx publish --packagePath *.vsix
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}

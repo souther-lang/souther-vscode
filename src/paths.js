@@ -12,13 +12,16 @@ const fs = require('fs');
 const path = require('path');
 
 /**
- * Whether `value` names one file whatever directory it is read from. Not what `isAbsolute` says:
- * on Windows `\tools\x.jar` is on the drive of the directory, and `C:x.jar` is in the directory C:
- * was last in, and both pass `isAbsolute`.
+ * Whether `value` names one file whatever directory it is read from, read off how it is written. On
+ * POSIX that is a path from `/`. On Windows it is one whose root names a drive or a share as well as
+ * the root of it (`C:\`, `\\server\share\`): `\tools\x.jar` passes `isAbsolute` and is on the drive
+ * of whatever directory reads it, and `C:x.jar` is in the directory C: was last in.
  */
 function fullyAbsolute(value, paths = path) {
-  const [one, other] = paths.sep === '\\' ? ['C:\\one', 'D:\\other'] : ['/one', '/other'];
-  return paths.resolve(one, value) === paths.resolve(other, value);
+  if (!paths.isAbsolute(value)) {
+    return false;
+  }
+  return paths.sep !== '\\' || paths.parse(value).root.length > 1;
 }
 
 /**
@@ -31,16 +34,25 @@ function settingFile(name, value, folder, paths = path) {
   if (!value) {
     return undefined;
   }
+  let file;
   if (fullyAbsolute(value, paths)) {
-    return paths.normalize(value);
-  }
-  if (paths.sep === '\\' && /^[A-Za-z]:(?![\\/])/.test(value)) {
+    file = paths.normalize(value);
+  } else if (paths.sep === '\\' && /^[A-Za-z]:(?![\\/])/.test(value)) {
     throw new Error(`${name} is ${value}, which is relative to the directory its drive was last in; write the whole path`);
-  }
-  if (!folder) {
+  } else if (paths.sep === '\\' && /^[\\/]{2}/.test(value)) {
+    throw new Error(`${name} is ${value}, which starts as a network path and names no share; write the whole path`);
+  } else if (!folder) {
     throw new Error(`${name} is the relative path ${value}, and the workspace has no first folder on this machine to read it from; write the whole path`);
+  } else if (!fullyAbsolute(folder, paths)) {
+    throw new Error(`${name} is the relative path ${value}, and the folder to read it from is ${folder}, itself relative`);
+  } else {
+    file = paths.resolve(folder, value);
   }
-  return paths.resolve(folder, value);
+  // What every reader relies on, asked of the answer rather than of the way it was reached.
+  if (!fullyAbsolute(file, paths)) {
+    throw new Error(`${name} is ${value}, which does not name one file wherever it is read: ${file}`);
+  }
+  return file;
 }
 
 /**

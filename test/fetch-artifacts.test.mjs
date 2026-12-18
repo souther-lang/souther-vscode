@@ -9,7 +9,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const JAR = 'server/souther-lsp.jar';
@@ -41,14 +41,18 @@ function layout() {
   return root;
 }
 
-// The environment is the test's own, so a SOUTHER_* in the shell does not reach the script.
+// The environment is the test's own but for what a process needs to run (on Windows more than the
+// PATH), so a SOUTHER_* in the shell does not reach the script.
 function node(root, args, env) {
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SOUTHER_')));
   return spawnSync(process.execPath, args,
-    { env: { PATH: process.env.PATH, FAKE_RELEASE: '{}', ...env }, encoding: 'utf8' });
+    { env: { ...inherited, FAKE_RELEASE: '{}', ...env }, encoding: 'utf8' });
 }
 
 const fetchInto = (root, env) =>
-  node(root, ['--import', join(root, 'fake-fetch.mjs'), join(root, 'scripts', 'fetch-artifacts.mjs')], env);
+  // --import takes a module's URL, not a path: a Windows drive or a `#` in a path would be read as
+  // part of a URL.
+  node(root, ['--import', pathToFileURL(join(root, 'fake-fetch.mjs')).href, join(root, 'scripts', 'fetch-artifacts.mjs')], env);
 
 /** Whether `vscode:prepublish` would let what is in `root` be packaged. */
 const packageable = (root) => node(root, [join(root, 'scripts', 'check-artifacts.mjs')]).status === 0;
@@ -126,6 +130,29 @@ describe('fetch-artifacts', () => {
     assert.equal(packageable(root), false);
     assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
     writeFileSync(join(root, GRAMMAR), 'checkout grammar');
+    assert.equal(packageable(root), false);
+  });
+
+  it('does not package a release other than the one package.json names', () => {
+    const root = layout();
+    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ southerVersion: '9.9.10' }));
+    assert.equal(packageable(root), false);
+  });
+
+  it('packages a checkout whatever package.json names', () => {
+    const root = layout();
+    assert.equal(fetchInto(root, { SOUTHER_LOCAL: checkout() }).status, 0);
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ southerVersion: '9.9.10' }));
+    assert.equal(packageable(root), true);
+  });
+
+  it('does not package by a record that does not say where it fetched from', () => {
+    const root = layout();
+    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
+    const record = JSON.parse(readFileSync(join(root, '.fetched.json'), 'utf8'));
+    delete record.from;
+    writeFileSync(join(root, '.fetched.json'), JSON.stringify(record));
     assert.equal(packageable(root), false);
   });
 

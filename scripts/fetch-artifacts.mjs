@@ -79,15 +79,15 @@ async function fromLocal(checkout) {
     const source = await locate(checkout, artifact);
     settled.push({ artifact, from: source, bytes: await readFile(source) });
   }
-  await putInPlace(`the checkout ${resolve(checkout)}`, settled);
+  await putInPlace(`the checkout ${resolve(checkout)}`, settled, { checkout: resolve(checkout) });
 }
 
 /**
  * Puts each settled artifact in place, and only after all of them the record of this fetch. Until
  * then the record is the last whole fetch's, which the bytes now in place no longer all match.
  */
-async function putInPlace(source, settled) {
-  const record = { source, artifacts: {} };
+async function putInPlace(source, settled, from) {
+  const record = { source, from, artifacts: {} };
   for (const { artifact, from, bytes } of settled) {
     const target = join(root, artifact.into);
     await mkdir(dirname(target), { recursive: true });
@@ -118,7 +118,7 @@ async function fromRelease() {
     }
     settled.push({ artifact, from: url, bytes });
   }
-  await putInPlace(`${repository} v${southerVersion}`, settled);
+  await putInPlace(`${repository} v${southerVersion}`, settled, { release: southerVersion });
 }
 
 async function download(url) {

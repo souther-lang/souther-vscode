@@ -100,8 +100,14 @@ release's `.vsix` to Open VSX by hand, from this repository with the `ovsx` its 
 
 ```sh
 npm ci --ignore-scripts
-OVSX_PAT=<token> npx --no -- ovsx publish --packagePath <the release's .vsix> --pat "$OVSX_PAT"
+OVSX_PAT=<token> npx --no -- ovsx publish --packagePath <the release's .vsix>
 ```
+
+ovsx reads the token from `OVSX_PAT` itself. Do not also pass `--pat "$OVSX_PAT"` on the same
+line: the shell expands that before it sets the variable, so it would pass an empty token.
+
+The release is published only once it holds the VSIX with the bytes of the run that attached it
+(`scripts/attach-to-release.sh`): a draft holding other bytes stays a draft, and the run stops.
 
 Publishing to the Visual Studio Marketplace is manual: download the `.vsix` from the release and
 upload it under the publisher at <https://marketplace.visualstudio.com/manage>. A manual upload

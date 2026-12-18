@@ -17,9 +17,69 @@ describe('fullyAbsolute', () => {
 
   it("does not of one that depends on the directory, whatever isAbsolute says", () => {
     assert.equal(fullyAbsolute('x.jar', posix), false);
+    assert.equal(fullyAbsolute('../x.jar', posix), false);
+    assert.equal(fullyAbsolute('lib/../../x.jar', posix), false);
     assert.equal(fullyAbsolute('\\tools\\x.jar', windows), false);
     assert.equal(windows.isAbsolute('\\tools\\x.jar'), true);
-    assert.equal(fullyAbsolute('C:x.jar', windows), false);
+    for (const drive of ['C', 'D', 'E', 'Z']) {
+      assert.equal(fullyAbsolute(`${drive}:x.jar`, windows), false, drive);
+    }
+    assert.equal(fullyAbsolute('..\\x.jar', windows), false);
+  });
+});
+
+// Every way to write a path a setting may hold, read against each of these folders, either is
+// refused or names one file wherever it is read: the folder's when it was relative, its own when
+// not. That is what every reader of the answer relies on, asked of the answer for each.
+describe('settingFile on every small case', () => {
+  const cases = {
+    posix: {
+      paths: posix,
+      folders: ['/work/project', '/', '/a/b/c'],
+      values: ['x.jar', 'lib/x.jar', './x.jar', '../x.jar', '../../x.jar', 'lib/../../x.jar',
+        '/opt/x.jar', '/opt/../x.jar', '//x.jar', '.', '..'],
+    },
+    windows: {
+      paths: windows,
+      folders: ['C:\\work\\project', 'D:\\', '\\\\server\\share\\dir'],
+      values: ['x.jar', 'lib\\x.jar', '..\\x.jar', '..\\..\\x.jar', 'lib/../../x.jar', '\\tools\\x.jar',
+        '/tools/x.jar', 'C:\\tools\\x.jar', 'E:\\x.jar', 'C:x.jar', 'E:x.jar', 'Z:..\\x.jar',
+        '\\\\server\\share\\x.jar', '\\\\?\\C:\\x.jar', '//server/share/x.jar', '\\\\server', '\\\\server\\',
+        '\\\\', '\\\\\\', '\\\\.', '\\\\.\\', '\\\\?', '\\\\?\\', '.', '..'],
+    },
+  };
+  // A Windows value written as a network path is one, or is refused: never a path on a drive.
+  const networkPath = (value, paths) => paths.sep === '\\' && /^[\\/]{2}/.test(value);
+  for (const [system, { paths, folders, values }] of Object.entries(cases)) {
+    it(`holds on ${system}`, () => {
+      for (const value of values) {
+        for (const base of folders) {
+          let file;
+          try {
+            file = settingFile('souther.server.jar', value, base, paths);
+          } catch {
+            continue;
+          }
+          const at = `${value} against ${base}`;
+          assert.equal(fullyAbsolute(file, paths), true, at);
+          assert.equal(!networkPath(value, paths) || fullyAbsolute(value, paths), true, at);
+          assert.equal(file, fullyAbsolute(value, paths) ? paths.normalize(value) : paths.resolve(base, value), at);
+        }
+      }
+    });
+  }
+
+  it('refuses each relative path when there is no folder, and a drive-relative one always', () => {
+    for (const value of ['x.jar', '../x.jar', 'lib/../../x.jar']) {
+      assert.throws(() => settingFile('souther.server.jar', value, undefined, posix), /no first folder/, value);
+    }
+    for (const value of ['C:x.jar', 'E:x.jar', 'Z:..\\x.jar']) {
+      assert.throws(() => settingFile('souther.server.jar', value, 'C:\\work', windows), /relative to the directory its drive/, value);
+    }
+  });
+
+  it('refuses to read against a folder that is itself relative', () => {
+    assert.throws(() => settingFile('souther.server.jar', 'x.jar', 'work', posix), /itself relative/);
   });
 });
 
