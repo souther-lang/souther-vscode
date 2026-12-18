@@ -2,7 +2,7 @@ name: Release
 
 # Packages the extension on a `v*` tag: fetches the language server jar and the grammar from the
 # Souther release named by `southerVersion` in package.json, builds the VSIX, attaches it to the
-# GitHub Release, and publishes it to Open VSX.
+# GitHub Release, and then publishes it to Open VSX.
 #
 # The build runs with read access only. What attaches the VSIX to the release is a job of its own,
 # which runs nothing from npm, so the write access it holds is never in reach of a dependency.
@@ -17,6 +17,11 @@ on:
 
 permissions:
   contents: read
+
+# One run for a ref at a time, so two runs never both attach and publish.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   package:
@@ -55,15 +60,47 @@ jobs:
         with:
           name: souther-vscode
 
+      # A VSIX the release holds may be the one Open VSX and the Marketplace have, and a package
+      # built again is not the same bytes (the zip carries the time it was made). So an asset of
+      # that name is never replaced, and the release is published even when it was a draft holding
+      # the VSIX already.
       - name: Attach the VSIX to the GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: '*.vsix'
+          overwrite_files: false
+
+      # What Open VSX is given is this VSIX, so it goes on only when the release, as it is now,
+      # is published and holds this VSIX with these bytes. A release that held other bytes kept
+      # them, and this stops the run.
+      - name: Hold the release to this VSIX
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          built=(*.vsix)
+          [[ ${#built[@]} -eq 1 ]] || { echo "::error::the package made ${#built[@]} VSIX files"; exit 1; }
+          name="${built[0]}"
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          [[ "$draft" == false ]] || { echo "::error::the release $TAG is a draft"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/held"
+          if ! cmp -s "$name" "$RUNNER_TEMP/held/$name"; then
+            echo "::error::the release holds a $name with other bytes than this run made, and keeps them"
+            exit 1
+          fi
+          echo "the release $TAG is published and holds $name with the bytes this run made"
 
   # Holds the Open VSX token, so what it runs is the ovsx package-lock.json pins, installed with no
   # install scripts, and never what the registry has newest at the time.
+  #
+  # Last, after the release is published holding this VSIX, so what it publishes is the release's
+  # VSIX. Open VSX refuses a version published once. A run that stops before the release has a VSIX
+  # can be run again whole; once it has one, only the failed jobs are run again, from the same
+  # package, since a package made again is other bytes and attach stops on it.
   open-vsx:
-    needs: package
+    needs: [package, attach]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:

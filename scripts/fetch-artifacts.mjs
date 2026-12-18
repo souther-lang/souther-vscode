@@ -9,35 +9,17 @@
 //   cd ../souther && mvn -pl souther-lsp -am package -DskipTests
 //   cd ../souther-vscode && SOUTHER_LOCAL=../souther npm run fetch
 
-import { createHash } from 'crypto';
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
 import { basename, dirname, join, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
+
+import { ARTIFACTS, recordIn, sha256 } from './artifacts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 
 const repository = process.env.SOUTHER_REPO ?? 'souther-lang/souther';
 const { southerVersion } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-
-/**
- * Each artifact: where the release puts it, where a local checkout is expected to put it, and where
- * it goes here. The local path is a hint, not a requirement — see `locate`. The server is the shaded
- * jar, which the release ships as souther-lsp.jar: the module's own souther-lsp.jar holds none of its
- * dependencies and does not run.
- */
-const ARTIFACTS = [
-  {
-    asset: 'souther-lsp.jar',
-    local: 'souther-lsp/target/souther-lsp-all.jar',
-    into: 'server/souther-lsp.jar',
-  },
-  {
-    asset: 'souther.tmLanguage.json',
-    local: 'souther-compiler/src/main/resources/souther/compiler/highlight/souther.tmLanguage.json',
-    into: 'syntaxes/souther.tmLanguage.json',
-  },
-];
 
 /** Directories a search never descends into. */
 const SKIPPED = new Set(['.git', '.github', 'node_modules']);
@@ -85,14 +67,35 @@ async function locate(checkout, artifact) {
   return source;
 }
 
+// The artifacts go together: the jar and the grammar of one release, or of one checkout. So each
+// source below settles every artifact first, reading all of its bytes, and only then is any put in
+// place (`putInPlace`). A failure while settling leaves what was there before, all of it; one while
+// putting in place leaves bytes the record does not state, which `vscode:prepublish` refuses to
+// package (scripts/check-artifacts.mjs).
+
 async function fromLocal(checkout) {
+  const settled = [];
   for (const artifact of ARTIFACTS) {
     const source = await locate(checkout, artifact);
+    settled.push({ artifact, from: source, bytes: await readFile(source) });
+  }
+  await putInPlace(`the checkout ${resolve(checkout)}`, settled);
+}
+
+/**
+ * Puts each settled artifact in place, and only after all of them the record of this fetch. Until
+ * then the record is the last whole fetch's, which the bytes now in place no longer all match.
+ */
+async function putInPlace(source, settled) {
+  const record = { source, artifacts: {} };
+  for (const { artifact, from, bytes } of settled) {
     const target = join(root, artifact.into);
     await mkdir(dirname(target), { recursive: true });
-    await copyFile(source, target);
-    console.log(`${artifact.into} <- ${source}`);
+    await writeFile(target, bytes);
+    record.artifacts[artifact.into] = sha256(bytes);
+    console.log(`${artifact.into} <- ${from} (sha256 ${record.artifacts[artifact.into]})`);
   }
+  await writeFile(recordIn(root), `${JSON.stringify(record, null, 2)}\n`);
 }
 
 async function fromRelease() {
@@ -101,6 +104,7 @@ async function fromRelease() {
   }
   const base = `https://github.com/${repository}/releases/download/v${southerVersion}`;
   const digests = digestsIn(await download(`${base}/SHA256SUMS`));
+  const settled = [];
   for (const artifact of ARTIFACTS) {
     const url = `${base}/${artifact.asset}`;
     const bytes = await download(url);
@@ -108,15 +112,13 @@ async function fromRelease() {
     if (!stated) {
       throw new Error(`the release's SHA256SUMS states no digest for ${artifact.asset}`);
     }
-    const actual = createHash('sha256').update(bytes).digest('hex');
+    const actual = sha256(bytes);
     if (actual !== stated) {
       throw new Error(`${url} is not what the release's SHA256SUMS states: ${actual}, not ${stated}`);
     }
-    const target = join(root, artifact.into);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, bytes);
-    console.log(`${artifact.into} <- ${url} (sha256 ${actual})`);
+    settled.push({ artifact, from: url, bytes });
   }
+  await putInPlace(`${repository} v${southerVersion}`, settled);
 }
 
 async function download(url) {

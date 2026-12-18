@@ -99,11 +99,12 @@ function toolingOf(jar) {
 }
 
 /**
- * How `java` runs the server `jar` with what `toolingOf` read from it. The flags come before `-jar`:
- * after it they would be the server's arguments, not the JVM's.
+ * How `java` runs the server `jar` with what `toolingOf` read from it, in the directory `cwd`. The
+ * flags come before `-jar`: after it they would be the server's arguments, not the JVM's. `cwd` is
+ * the directory the java probe ran in, so a `java` the OS looks up is looked up the same way.
  */
-function launchOf(java, tooling, jar) {
-  return { command: java, args: [...tooling.jvmArgs, '-jar', jar] };
+function launchOf(java, tooling, jar, cwd) {
+  return { command: java, args: [...tooling.jvmArgs, '-jar', jar], options: { cwd } };
 }
 
 module.exports = { entryOf, launchOf, toolingOf };

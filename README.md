@@ -37,6 +37,12 @@ It is off by default because of what it costs: the rows are run to find out wher
 | `souther.server.java` | The `java` to launch the server with. Leave empty to use a Java new enough for the server from `JAVA_HOME` or the `PATH`, or one the extension downloaded. When this points at something too old, the extension says so instead of quietly using another runtime. |
 | `souther.server.jar` | A different `souther-lsp.jar` — for running a build of the server you made yourself. Defaults to the bundled one. The Java it needs and the flags it is started with are read from this jar too. |
 
+A relative path in either setting is read against the first folder of the workspace, and refused
+when there is no such folder on this machine. A `souther.server.java` with no directory in it, such
+as `java`, is looked up as the OS looks up a command, from that folder, which is where the server
+runs (on Windows that folder is looked in before the `PATH`). With no such folder, the server runs
+in the extension's own storage.
+
 Two commands: `Souther: Restart Language Server` and `Souther: Show Output`.
 
 ### Where the downloaded runtime goes
@@ -84,7 +90,18 @@ cd ../souther-vscode && SOUTHER_LOCAL=../souther npm run fetch
 ## Releasing
 
 Push a `v*` tag. The workflow fetches the artifacts, packages the VSIX, attaches it to the GitHub
-Release, and publishes to Open VSX (with the `OVSX_PAT` secret).
+Release, and then publishes to Open VSX (with the `OVSX_PAT` secret). Open VSX refuses a second
+publish of a version, so it goes last, and the release never has its VSIX replaced by other bytes:
+a package made again differs in the times its zip records. A run that stops before the release
+has the VSIX can be run again whole. Once the release has it, run only the failed jobs of the run
+that attached it, which reuse the package that run made; running all of them again, or another
+run, stops at attaching. When that run's package is gone (its artifact expired), publish the
+release's `.vsix` to Open VSX by hand, from this repository with the `ovsx` its lock file pins:
+
+```sh
+npm ci --ignore-scripts
+OVSX_PAT=<token> npx --no -- ovsx publish --packagePath <the release's .vsix> --pat "$OVSX_PAT"
+```
 
 Publishing to the Visual Studio Marketplace is manual: download the `.vsix` from the release and
 upload it under the publisher at <https://marketplace.visualstudio.com/manage>. A manual upload

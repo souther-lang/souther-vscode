@@ -32,7 +32,7 @@
     "fetch": "node scripts/fetch-artifacts.mjs",
     "test": "node --test",
     "package": "vsce package",
-    "vscode:prepublish": "node -e \"['server/souther-lsp.jar','syntaxes/souther.tmLanguage.json'].forEach(f => require('fs').accessSync(f))\""
+    "vscode:prepublish": "node scripts/check-artifacts.mjs"
   },
   "activationEvents": [
     "onLanguage:souther",

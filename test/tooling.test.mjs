@@ -118,7 +118,7 @@ describe('toolingOf', () => {
 
 describe('launchOf', () => {
   it('puts the flags the jar states before -jar, where the JVM reads them', () => {
-    assert.deepEqual(launchOf('/opt/java', { minimum: 25, jvmArgs: ['-Xss4m', '-Xa'] }, '/s.jar'),
-      { command: '/opt/java', args: ['-Xss4m', '-Xa', '-jar', '/s.jar'] });
+    assert.deepEqual(launchOf('/opt/java', { minimum: 25, jvmArgs: ['-Xss4m', '-Xa'] }, '/s.jar', '/work'),
+      { command: '/opt/java', args: ['-Xss4m', '-Xa', '-jar', '/s.jar'], options: { cwd: '/work' } });
   });
 });

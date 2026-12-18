@@ -10,7 +10,8 @@ const { ProgressLocation, commands, window, workspace } = require('vscode');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
 const { initializationOptions } = require('./adequacy');
-const { resolveJava } = require('./java');
+const { probeJava, resolveJava, runCommand } = require('./java');
+const { settingCommand, settingFile, usableFolder } = require('./paths');
 const { launchOf, toolingOf } = require('./tooling');
 const { downloadJre, javaExecutable, managedJava, platformSelectors } = require('./download');
 const { Status } = require('./status');
@@ -38,7 +39,13 @@ async function activate(context) {
 async function start(context) {
   status.starting();
 
-  const jar = serverJar(context);
+  let jar;
+  try {
+    jar = serverJar(context);
+  } catch (error) {
+    fail(error.message);
+    return;
+  }
   if (!fs.existsSync(jar)) {
     fail(`the language server jar is missing (${jar})`);
     return;
@@ -56,12 +63,13 @@ async function start(context) {
     return;
   }
 
-  const java = await settleJava(context, tooling.minimum);
+  const where = runIn(context);
+  const java = await settleJava(context, tooling.minimum, where);
   if (!java) {
     return;
   }
 
-  const run = { ...launchOf(java.path, tooling, jar), transport: TransportKind.stdio };
+  const run = { ...launchOf(java.path, tooling, jar, where), transport: TransportKind.stdio };
   client = new LanguageClient('souther', 'Souther Language Server', { run, debug: run }, {
     documentSelector: [{ scheme: 'file', language: 'souther' }],
     synchronize: { fileEvents: workspace.createFileSystemWatcher('**/*.sou') },
@@ -79,12 +87,31 @@ async function start(context) {
   }
 }
 
-/** The jar to run: the user's `souther.server.jar` when set, otherwise the bundled one. */
+/**
+ * The absolute path of the jar to run: the user's `souther.server.jar` when set, a relative one read
+ * against the folder `firstFolder` gives, otherwise the bundled one. Everything after this reads this
+ * path, so the jar whose metadata decides the launch is the jar launched.
+ */
 function serverJar(context) {
-  const configured = workspace.getConfiguration('souther').get('server.jar');
-  return configured && configured.length > 0
-    ? configured
-    : context.asAbsolutePath(path.join('server', 'souther-lsp.jar'));
+  const configured = settingFile('souther.server.jar',
+    workspace.getConfiguration('souther').get('server.jar'), firstFolder());
+  return configured ?? context.asAbsolutePath(path.join('server', 'souther-lsp.jar'));
+}
+
+/** The workspace folder a relative path in a setting is read against, if one is usable. */
+function firstFolder() {
+  return usableFolder(workspace.workspaceFolders);
+}
+
+/**
+ * The directory the java probe and the server both run in: the usable workspace folder, or without
+ * one the extension's own storage. Run in one directory with one environment, a `java` the OS
+ * looks up is the same file for the probe and the launch.
+ */
+function runIn(context) {
+  const storage = context.globalStorageUri.fsPath;
+  fs.mkdirSync(storage, { recursive: true });
+  return firstFolder() ?? storage;
 }
 
 /**
@@ -92,18 +119,31 @@ function serverJar(context) {
  * rather than passed over — silently running some other runtime would hide the misconfiguration.
  * When nothing on the machine fits, the user is offered a download.
  */
-async function settleJava(context, minimum) {
+async function settleJava(context, minimum, where) {
   const storage = context.globalStorageUri.fsPath;
   fs.mkdirSync(storage, { recursive: true });
   const os = platformSelectors(process.platform, process.arch)?.os;
 
-  const configured = workspace.getConfiguration('souther').get('server.java');
+  // A path is made one that names the same file wherever it is read (./paths), and the probe runs
+  // in `where`, the directory the server is launched in. JAVA_HOME is read where the environment
+  // set it, this process's own directory.
+  let configured;
+  try {
+    configured = settingCommand('souther.server.java',
+      workspace.getConfiguration('souther').get('server.java'), firstFolder());
+  } catch (error) {
+    fail(error.message);
+    return null;
+  }
+  const probe = (java) => probeJava(java, (command, args) => runCommand(command, args, where));
   const resolution = await resolveJava({
     minimum,
-    configured: configured && configured.length > 0 ? configured : undefined,
+    configured,
     managed: managedJava(storage, minimum, process.platform),
-    javaHome: process.env.JAVA_HOME ? javaExecutable(process.env.JAVA_HOME, os) : undefined,
-  });
+    javaHome: process.env.JAVA_HOME
+      ? javaExecutable(path.resolve(process.env.JAVA_HOME), os)
+      : undefined,
+  }, probe);
 
   switch (resolution.kind) {
     case 'ok':
@@ -121,11 +161,12 @@ async function settleJava(context, minimum) {
           ? `No java at ${candidate.path} (${candidate.origin})`
           : `Java ${candidate.major} at ${candidate.path} (${candidate.origin}) is too old`);
       }
-      return offerDownload(storage, minimum);
+      return offerDownload(storage, minimum, probe);
   }
 }
 
-async function offerDownload(storage, minimum) {
+/** Offers to download a Java `minimum`, and hands it on only once `probe` says it is one. */
+async function offerDownload(storage, minimum, probe) {
   const answer = await window.showInformationMessage(
     `Souther needs Java ${minimum} to run its language server. Download one now?`,
     'Download', 'Not now');
@@ -146,8 +187,14 @@ async function offerDownload(storage, minimum) {
           nodeArch: process.arch,
           report: (message) => progress.report({ message }),
         });
-        status.log(`Downloaded a Java ${minimum} to ${javaPath}`);
-        return { path: javaPath, major: minimum, origin: 'downloaded' };
+        const major = await probe(javaPath);
+        if (major === null || major < minimum) {
+          fail(`the downloaded java at ${javaPath} ${major === null ? 'does not run' : `is Java ${major}`}; the server needs ${minimum}`);
+          explainManualSetup(minimum);
+          return null;
+        }
+        status.log(`Downloaded a Java ${major} to ${javaPath}`);
+        return { path: javaPath, major, origin: 'downloaded' };
       } catch (error) {
         fail(`the Java download failed: ${error.message}`);
         explainManualSetup(minimum);

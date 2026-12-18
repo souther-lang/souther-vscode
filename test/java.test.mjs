@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseSpecificationVersion, resolveJava } from '../src/java.js';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { parseSpecificationVersion, resolveJava, runCommand } from '../src/java.js';
 
 // `java -XshowSettings:properties -version` prints the properties indented, on stderr.
 const settings = (version) => `Property settings:
@@ -93,5 +97,19 @@ describe('resolveJava', () => {
 
   it('refuses to judge without a minimum', async () => {
     await assert.rejects(resolveJava({ configured: '/opt/java' }, probing({ '/opt/java': 8 })));
+  });
+});
+
+describe('runCommand', () => {
+  it('runs the command in the directory it is given', async () => {
+    const where = realpathSync(mkdtempSync(join(tmpdir(), 'run-in-')));
+    const { failed, output } = await runCommand(process.execPath, ['-e', 'process.stdout.write(process.cwd())'], where);
+    assert.equal(failed, false);
+    assert.equal(realpathSync(output), where);
+  });
+
+  it('fails a command node refuses to start, rather than throwing', async () => {
+    const { failed } = await runCommand('no\0such', [], undefined);
+    assert.equal(failed, true);
   });
 });

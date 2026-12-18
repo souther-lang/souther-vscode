@@ -22,16 +22,28 @@ function parseSpecificationVersion(output) {
   return Number.isInteger(major) ? major : null;
 }
 
-/** Runs a command and hands back stdout and stderr joined, whatever the exit status. */
-function runCommand(command, args) {
+/**
+ * Runs a command in the directory `cwd` and hands back stdout and stderr joined, whatever the exit
+ * status. A command that cannot be started at all fails too, whether node says so by an error or by
+ * throwing, as it does for a Windows `.cmd` it will not run without a shell.
+ */
+function runCommand(command, args, cwd) {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout: 10_000 }, (error, stdout, stderr) => {
-      resolve({ failed: Boolean(error), output: `${stdout ?? ''}${stderr ?? ''}` });
-    });
+    try {
+      execFile(command, args, { timeout: 10_000, cwd }, (error, stdout, stderr) => {
+        resolve({ failed: Boolean(error), output: `${stdout ?? ''}${stderr ?? ''}` });
+      });
+    } catch (error) {
+      resolve({ failed: true, output: error.message });
+    }
   });
 }
 
-/** The major version of the runtime at `javaPath`, or null when it cannot be run or read. */
+/**
+ * The major version of the runtime at `javaPath`, or null when it cannot be run or read. `run` runs
+ * it; the extension's runs it in the directory the server is launched in, so a bare `java` is the
+ * same file for the probe and the launch.
+ */
 async function probeJava(javaPath, run = runCommand) {
   if (!javaPath) {
     return null;
