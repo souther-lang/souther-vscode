@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { mkdtempSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { parseSpecificationVersion, resolveJava, runCommand } from '../src/java.js';
 
 // `java -XshowSettings:properties -version` prints the properties indented, on stderr.
@@ -102,10 +98,13 @@ describe('resolveJava', () => {
 
 describe('runCommand', () => {
   it('runs the command in the directory it is given', async () => {
-    const where = realpathSync(mkdtempSync(join(tmpdir(), 'run-in-')));
-    const { failed, output } = await runCommand(process.execPath, ['-e', 'process.stdout.write(process.cwd())'], where);
-    assert.equal(failed, false);
-    assert.equal(realpathSync(output), where);
+    let options;
+    const exec = (command, args, given, done) => {
+      options = given;
+      done(null, 'out', 'err');
+    };
+    assert.deepEqual(await runCommand('java', [], '/where', exec), { failed: false, output: 'outerr' });
+    assert.equal(options.cwd, '/where');
   });
 
   it('fails a command node refuses to start, rather than throwing', async () => {

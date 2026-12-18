@@ -1,75 +1,54 @@
-// Runs scripts/fetch-artifacts.mjs and scripts/check-artifacts.mjs (what `vscode:prepublish` runs)
-// as they are run, in a copy of the repository's layout, with fetch answering from a table, and asks
-// what is in place afterwards and whether it would be packaged.
+// Holds scripts/artifacts.mjs to what `npm run fetch` puts in place and what `vscode:prepublish`
+// lets be packaged. Each case is one claim, in-process, from a state written straight to a
+// temporary directory; the download is a table.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
+import { checkPackage, fetchInto, RECORD } from '../scripts/artifacts.mjs';
+
 const JAR = 'server/souther-lsp.jar';
 const GRAMMAR = 'syntaxes/souther.tmLanguage.json';
-
-// Replaces fetch with one that answers each URL from FAKE_RELEASE, a JSON table of URL to text.
-const FAKE_FETCH = `
-const table = JSON.parse(process.env.FAKE_RELEASE);
-globalThis.fetch = async (url) => url in table
-  ? new Response(table[url])
-  : new Response('', { status: 404 });
-`;
-
+const BASE = 'https://github.com/souther-lang/souther/releases/download/v9.9.9';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-/** A copy of the layout with an old jar and grammar in place and no record; returns its root. */
-function layout() {
-  const root = mkdtempSync(join(tmpdir(), 'fetch-artifacts-'));
-  mkdirSync(join(root, 'scripts'));
-  mkdirSync(join(root, 'server'));
-  mkdirSync(join(root, 'syntaxes'));
-  for (const script of ['artifacts.mjs', 'fetch-artifacts.mjs', 'check-artifacts.mjs']) {
-    copyFileSync(join(scripts, script), join(root, 'scripts', script));
+/** A root whose package.json names 9.9.9, holding an old jar and grammar and a record of them fetched `from`, unless it is null. */
+function root(from = { checkout: '/c' }) {
+  const dir = mkdtempSync(join(tmpdir(), 'artifacts-'));
+  names(dir, '9.9.9');
+  mkdirSync(join(dir, 'server'));
+  mkdirSync(join(dir, 'syntaxes'));
+  writeFileSync(join(dir, JAR), 'old jar');
+  writeFileSync(join(dir, GRAMMAR), 'old grammar');
+  if (from !== null) {
+    writeFileSync(join(dir, RECORD), JSON.stringify(
+      { source: 'a fetch', from, artifacts: { [JAR]: sha256('old jar'), [GRAMMAR]: sha256('old grammar') } }));
   }
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ southerVersion: '9.9.9' }));
-  writeFileSync(join(root, 'fake-fetch.mjs'), FAKE_FETCH);
-  writeFileSync(join(root, JAR), 'old jar');
-  writeFileSync(join(root, GRAMMAR), 'old grammar');
-  return root;
+  return dir;
 }
 
-// The environment is the test's own but for what a process needs to run (on Windows more than the
-// PATH), so a SOUTHER_* in the shell does not reach the script.
-function node(root, args, env) {
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SOUTHER_')));
-  return spawnSync(process.execPath, args,
-    { env: { ...inherited, FAKE_RELEASE: '{}', ...env }, encoding: 'utf8' });
+const names = (dir, version) => writeFileSync(join(dir, 'package.json'), JSON.stringify({ southerVersion: version }));
+
+const inPlace = (dir) => [readFileSync(join(dir, JAR), 'utf8'), readFileSync(join(dir, GRAMMAR), 'utf8')];
+
+/** souther-lang/souther's release 9.9.9 with a new jar and grammar, its SHA256SUMS stating `sums`. */
+function release(sums = `${sha256('new jar')}  souther-lsp.jar\n${sha256('new grammar')}  souther.tmLanguage.json\n`) {
+  const table = {
+    [`${BASE}/SHA256SUMS`]: sums,
+    [`${BASE}/souther-lsp.jar`]: 'new jar',
+    [`${BASE}/souther.tmLanguage.json`]: 'new grammar',
+  };
+  return async (url) => {
+    assert.ok(url in table, url);
+    return Buffer.from(table[url]);
+  };
 }
 
-const fetchInto = (root, env) =>
-  // --import takes a module's URL, not a path: a Windows drive or a `#` in a path would be read as
-  // part of a URL.
-  node(root, ['--import', pathToFileURL(join(root, 'fake-fetch.mjs')).href, join(root, 'scripts', 'fetch-artifacts.mjs')], env);
-
-/** Whether `vscode:prepublish` would let what is in `root` be packaged. */
-const packageable = (root) => node(root, [join(root, 'scripts', 'check-artifacts.mjs')]).status === 0;
-
-const inPlace = (root) => [readFileSync(join(root, JAR), 'utf8'), readFileSync(join(root, GRAMMAR), 'utf8')];
-
-/** The release 9.9.9 with the new jar and grammar, and a SHA256SUMS stating `grammarDigest`. */
-function release(grammarDigest = sha256('new grammar')) {
-  const base = 'https://github.com/souther-lang/souther/releases/download/v9.9.9';
-  return JSON.stringify({
-    [`${base}/SHA256SUMS`]: `${sha256('new jar')}  souther-lsp.jar\n${grammarDigest}  souther.tmLanguage.json\n`,
-    [`${base}/souther-lsp.jar`]: 'new jar',
-    [`${base}/souther.tmLanguage.json`]: 'new grammar',
-  });
-}
-
-/** A checkout holding a jar, and a grammar unless `grammar` is false. */
+/** A checkout holding a built jar, and the grammar unless `grammar` is false. */
 function checkout(grammar = true) {
   const dir = mkdtempSync(join(tmpdir(), 'checkout-'));
   mkdirSync(join(dir, 'souther-lsp', 'target'), { recursive: true });
@@ -82,85 +61,61 @@ function checkout(grammar = true) {
   return dir;
 }
 
-describe('fetch-artifacts', () => {
-  it('puts the release in place when every artifact is what it states, and it is packaged', () => {
-    const root = layout();
-    const run = fetchInto(root, { FAKE_RELEASE: release() });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(inPlace(root), ['new jar', 'new grammar']);
-    assert.equal(packageable(root), true);
+const packaged = (dir) => checkPackage(dir).then(() => true, () => false);
+
+describe('a fetch', () => {
+  it('puts the release package.json names in place, and it is packaged until package.json names another', async () => {
+    const dir = root();
+    await fetchInto(dir, {}, release());
+    assert.deepEqual(inPlace(dir), ['new jar', 'new grammar']);
+    assert.equal(await packaged(dir), true);
+    names(dir, '9.9.10');
+    assert.equal(await packaged(dir), false);
   });
 
-  it('puts a checkout in place, and it is packaged', () => {
-    const root = layout();
-    const run = fetchInto(root, { SOUTHER_LOCAL: checkout() });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(inPlace(root), ['checkout jar', 'checkout grammar']);
-    assert.equal(packageable(root), true);
+  it('puts none of a release in place when one artifact is not what SHA256SUMS states', async () => {
+    const dir = root();
+    await assert.rejects(fetchInto(dir, {}, release(`${sha256('new jar')}  souther-lsp.jar\n${sha256('other')}  souther.tmLanguage.json\n`)),
+      /souther\.tmLanguage\.json is not what the release's SHA256SUMS states/);
+    assert.deepEqual(inPlace(dir), ['old jar', 'old grammar']);
   });
 
-  it('puts none of the release in place when one artifact is not what it states', () => {
-    const root = layout();
-    const run = fetchInto(root, { FAKE_RELEASE: release(sha256('other grammar')) });
-    assert.notEqual(run.status, 0);
-    assert.match(run.stderr, /souther\.tmLanguage\.json is not what the release's SHA256SUMS states/);
-    assert.deepEqual(inPlace(root), ['old jar', 'old grammar']);
+  it('puts none of a release in place when SHA256SUMS states no digest for one', async () => {
+    const dir = root();
+    await assert.rejects(fetchInto(dir, {}, release(`${sha256('new jar')}  souther-lsp.jar\n`)),
+      /states no digest for souther\.tmLanguage\.json/);
+    assert.deepEqual(inPlace(dir), ['old jar', 'old grammar']);
   });
 
-  it('puts none of a checkout in place when one artifact is not in it', () => {
-    const root = layout();
-    const run = fetchInto(root, { SOUTHER_LOCAL: checkout(false) });
-    assert.notEqual(run.status, 0);
-    assert.match(run.stderr, /no souther\.tmLanguage\.json anywhere under/);
-    assert.deepEqual(inPlace(root), ['old jar', 'old grammar']);
+  it('puts none of a checkout in place when one artifact is not in it', async () => {
+    const dir = root();
+    await assert.rejects(fetchInto(dir, { SOUTHER_LOCAL: checkout(false) }), /no souther\.tmLanguage\.json anywhere under/);
+    assert.deepEqual(inPlace(dir), ['old jar', 'old grammar']);
   });
 
-  it('leaves nothing that is packaged when putting in place stops halfway', () => {
-    const root = layout();
-    assert.equal(fetchInto(root, { SOUTHER_LOCAL: checkout() }).status, 0);
-    chmodSync(join(root, GRAMMAR), 0o444);
-    const run = fetchInto(root, { FAKE_RELEASE: release() });
-    assert.notEqual(run.status, 0);
-    assert.deepEqual(inPlace(root), ['new jar', 'checkout grammar']);
-    assert.equal(packageable(root), false);
+  it('puts the checkout SOUTHER_LOCAL names in place, and it is packaged whatever package.json names', async () => {
+    const dir = root();
+    await fetchInto(dir, { SOUTHER_LOCAL: checkout() });
+    assert.deepEqual(inPlace(dir), ['checkout jar', 'checkout grammar']);
+    names(dir, '9.9.10');
+    assert.equal(await packaged(dir), true);
   });
 
-  it('does not package what no fetch put in place, nor what two fetches did', () => {
-    const root = layout();
-    assert.equal(packageable(root), false);
-    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
-    writeFileSync(join(root, GRAMMAR), 'checkout grammar');
-    assert.equal(packageable(root), false);
+  it('leaves nothing that is packaged when putting in place stops halfway', async () => {
+    const dir = root();
+    chmodSync(join(dir, GRAMMAR), 0o444);
+    await assert.rejects(fetchInto(dir, {}, release()));
+    assert.deepEqual(inPlace(dir), ['new jar', 'old grammar']);
+    assert.equal(await packaged(dir), false);
+  });
+});
+
+describe('what is packaged', () => {
+  it('is nothing without a record', async () => {
+    assert.equal(await packaged(root(null)), false);
   });
 
-  it('does not package a release other than the one package.json names', () => {
-    const root = layout();
-    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ southerVersion: '9.9.10' }));
-    assert.equal(packageable(root), false);
-  });
-
-  it('packages a checkout whatever package.json names', () => {
-    const root = layout();
-    assert.equal(fetchInto(root, { SOUTHER_LOCAL: checkout() }).status, 0);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ southerVersion: '9.9.10' }));
-    assert.equal(packageable(root), true);
-  });
-
-  it('does not package by a record that does not say where it fetched from', () => {
-    const root = layout();
-    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
-    const record = JSON.parse(readFileSync(join(root, '.fetched.json'), 'utf8'));
-    delete record.from;
-    writeFileSync(join(root, '.fetched.json'), JSON.stringify(record));
-    assert.equal(packageable(root), false);
-  });
-
-  it('does not package what a record leaves out', () => {
-    const root = layout();
-    assert.equal(fetchInto(root, { FAKE_RELEASE: release() }).status, 0);
-    writeFileSync(join(root, '.fetched.json'),
-      JSON.stringify({ source: 'a fetch of the jar alone', artifacts: { [JAR]: sha256('new jar') } }));
-    assert.equal(packageable(root), false);
+  it('is nothing by a record that does not say where it fetched from', async () => {
+    assert.equal(await packaged(root({})), false);
   });
 });

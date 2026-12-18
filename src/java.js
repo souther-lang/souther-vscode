@@ -27,10 +27,10 @@ function parseSpecificationVersion(output) {
  * status. A command that cannot be started at all fails too, whether node says so by an error or by
  * throwing, as it does for a Windows `.cmd` it will not run without a shell.
  */
-function runCommand(command, args, cwd) {
+function runCommand(command, args, cwd, exec = execFile) {
   return new Promise((resolve) => {
     try {
-      execFile(command, args, { timeout: 10_000, cwd }, (error, stdout, stderr) => {
+      exec(command, args, { timeout: 10_000, cwd }, (error, stdout, stderr) => {
         resolve({ failed: Boolean(error), output: `${stdout ?? ''}${stderr ?? ''}` });
       });
     } catch (error) {
