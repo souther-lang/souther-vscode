@@ -109,34 +109,41 @@ async function downloadJre({ major, storageDir, nodePlatform, nodeArch, report =
     throw new Error(`Adoptium states no checksum for ${binary.name}, so it is not used`);
   }
 
+  // The archive and what it unpacked into are of no use once the download has ended, however it
+  // ended.
   const work = path.join(storageDir, `jre-${major}-download`);
   await fsp.rm(work, { recursive: true, force: true });
   await fsp.mkdir(work, { recursive: true });
-  const archive = path.join(work, binary.name);
-
-  report(`Downloading ${binary.name}`);
-  const download = await fetch(binary.link);
-  if (!download.ok) {
-    throw new Error(`${binary.link} returned ${download.status}`);
-  }
-  await fsp.writeFile(archive, Buffer.from(await download.arrayBuffer()));
-
-  report('Verifying the download');
-  const actual = await sha256(archive);
-  if (actual !== binary.checksum) {
-    throw new Error(`checksum mismatch for ${binary.name}: expected ${binary.checksum}, got ${actual}`);
-  }
-
-  report('Unpacking');
-  const unpacked = path.join(work, 'unpacked');
-  await fsp.mkdir(unpacked, { recursive: true });
-  await unpack(archive, unpacked, selectors.os);
-
-  const home = await imageHome(unpacked, selectors.os);
   const destination = path.join(storageDir, `jre-${major}`);
-  await fsp.rm(destination, { recursive: true, force: true });
-  await fsp.rename(home, destination);
-  await fsp.rm(work, { recursive: true, force: true });
+  try {
+    const archive = path.join(work, binary.name);
+
+    report(`Downloading ${binary.name}`);
+    const download = await fetch(binary.link);
+    if (!download.ok) {
+      throw new Error(`${binary.link} returned ${download.status}`);
+    }
+    await fsp.writeFile(archive, Buffer.from(await download.arrayBuffer()));
+
+    report('Verifying the download');
+    const actual = await sha256(archive);
+    if (actual !== binary.checksum) {
+      throw new Error(`checksum mismatch for ${binary.name}: expected ${binary.checksum}, got ${actual}`);
+    }
+
+    report('Unpacking');
+    const unpacked = path.join(work, 'unpacked');
+    await fsp.mkdir(unpacked, { recursive: true });
+    await unpack(archive, unpacked, selectors.os);
+
+    const home = await imageHome(unpacked, selectors.os);
+    await fsp.rm(destination, { recursive: true, force: true });
+    await fsp.rename(home, destination);
+  } finally {
+    // Not a failure of the download: what stays is removed before the next one, and a failure the
+    // download met is what the user is told.
+    await fsp.rm(work, { recursive: true, force: true }).catch(() => {});
+  }
 
   return javaExecutable(destination, selectors.os);
 }

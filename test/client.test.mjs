@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import Module, { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { after, describe, it } from 'node:test';
+// A case that takes its context is a `test`: on the Node the oldest VS Code runs, `it` hands its
+// function a callback instead.
+import { after, describe, it, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 /** Whatever the library asks of the editor, answered with something inert. */
@@ -238,7 +240,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.deepEqual([watcher.disposed, said], [true, ['disposing what the language client held failed: busy']]);
   });
 
-  it('ends every process a running server started', async (t) => {
+  test('ends every process a running server started', async (t) => {
     const { client, said } = clientOf('wrapperStays');
     const failed = assert.rejects(client.start());
     let stubborn;
@@ -252,7 +254,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
 
   // On Windows a process the server started that outlives it is out of reach, and ends when its
   // input does; this one does not.
-  it('ends every process a server started, though one outlives SIGTERM and the server itself has exited', { skip: process.platform === 'win32' }, async (t) => {
+  test('ends every process a server started, though one outlives SIGTERM and the server itself has exited', { skip: process.platform === 'win32' }, async (t) => {
     const { client, said } = clientOf('wrapper');
     const failed = assert.rejects(client.start());
     let stubborn;
@@ -271,7 +273,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.match(said.join(''), /process failed: spawn .*ENOENT/);
   });
 
-  it('passes on what a server says until it is abandoned, which ends it without saying it went away', async (t) => {
+  test('passes on what a server says until it is abandoned, which ends it without saying it went away', async (t) => {
     const { client, spawned, said, wentAway } = clientOf('answers');
     await client.start();
     await until(t, () => /^up$/m.test(said.join('')) && /logged/.test(said.join('')));
@@ -286,7 +288,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.deepEqual([said, wentAway], [[], []]);
   });
 
-  it('says a server that ran went away once how it ended is in the output, and does not start it again', async (t) => {
+  test('says a server that ran went away once how it ended is in the output, and does not start it again', async (t) => {
     const { client, spawned, wentAway } = clientOf('crashes');
     await client.start();
     await until(t, () => wentAway.length > 0);
@@ -296,21 +298,21 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.match(wentAway[0], /The connection to the language server closed\./);
   });
 
-  it('ends a server whose connection errs, which then went away', async (t) => {
+  test('ends a server whose connection errs, which then went away', async (t) => {
     const { client, spawned, wentAway } = clientOf('garbles');
     await client.start();
     await until(t, () => wentAway.length > 0 && ended(spawned[0]));
   });
 
   // A process on Windows that closes its own output leaves the pipe open.
-  it('ends a server whose connection closed while it runs, and says it went away once it has ended', { skip: process.platform === 'win32' }, async (t) => {
+  test('ends a server whose connection closed while it runs, and says it went away once it has ended', { skip: process.platform === 'win32' }, async (t) => {
     const { client, wentAway } = clientOf('hangsUp');
     await client.start();
     await until(t, () => wentAway.length > 0);
     assert.match(wentAway[0], /process ended/);
   });
 
-  it('ends a server whose connection errs while it starts, and fails the start without saying it went away', async (t) => {
+  test('ends a server whose connection errs while it starts, and fails the start without saying it went away', async (t) => {
     const { client, spawned, wentAway } = clientOf('garblesEarly');
     await assert.rejects(client.start());
     await until(t, () => ended(spawned[0]));
@@ -319,7 +321,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.deepEqual(wentAway, []);
   });
 
-  it('ends a server that refused the handshake, and fails the start without saying it went away', async (t) => {
+  test('ends a server that refused the handshake, and fails the start without saying it went away', async (t) => {
     const { client, spawned, wentAway } = clientOf('refuses');
     await assert.rejects(client.start());
     await until(t, () => ended(spawned[0]));
@@ -328,7 +330,7 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     assert.deepEqual(wentAway, []);
   });
 
-  it('fails the start of a server that went away while it started, puts up nothing, and does not say it went away', async (t) => {
+  test('fails the start of a server that went away while it started, puts up nothing, and does not say it went away', async (t) => {
     const { client, spawned, wentAway } = clientOf('exits');
     await assert.rejects(client.start());
     await until(t, () => ended(spawned[0]));

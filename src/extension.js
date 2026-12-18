@@ -12,18 +12,22 @@ const { initializationOptions } = require('./adequacy');
 const { ownedClient } = require('./client');
 const { probeJava, resolveJava, runCommand } = require('./java');
 const { Launches, Refusal } = require('./launches');
+const { Offers } = require('./offers');
 const { settingCommand, settingFile, usableFolder } = require('./paths');
-const { launchOf, toolingOf } = require('./tooling');
+const { launchOf, stillStates, toolingOf } = require('./tooling');
 const { downloadJre, javaExecutable, managedJava, platformSelectors } = require('./download');
 const { Status } = require('./status');
 
 let status;
 let launches;
+/** The offers to download a Java that are open; a download works in a place of its major's own. */
+let offers;
 /** The first workspace folder the running launch read its settings against. */
 let readAgainst;
 
 function activate(context) {
   status = new Status();
+  offers = new Offers((major, wanted, needed) => askToDownload(context.globalStorageUri.fsPath, major, wanted, needed));
   launches = new Launches({
     prepare: (live) => prepare(context, live),
     say: {
@@ -107,6 +111,9 @@ async function prepare(context, live) {
       }, status.channel, { owns: [watcher], wentAway });
     },
     ready: `Java ${java.major} at ${java.path}`,
+    // The jar may have been built again while the user was asked about a download; the java was
+    // probed just now, after the servers before this one ended.
+    holds: () => stillStates(jar, tooling),
   };
 }
 
@@ -202,7 +209,7 @@ async function settleJava(context, { minimum, jvmArgs }, where, live, log) {
       const wanted = refusing.length === 0
         ? `Java ${minimum}`
         : `a Java ${minimum} that starts with ${jvmArgs.join(' ')}, which none here does`;
-      return offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live, log);
+      return offerDownload({ minimum, jvmArgs, wanted }, probe, live, log);
     }
   }
 }
@@ -219,19 +226,12 @@ function whyNot({ path: at, origin, major, refuses }, { minimum, jvmArgs }) {
 }
 
 /**
- * For each Java major, the offer to download one that is open: the question and then the download,
- * answering with the java downloaded, or undefined when the user declined. There is one per major
- * at a time, since a download works in a place of the major's own.
- */
-const offers = new Map();
-
-/**
  * Offers to download a Java `minimum`, saying the server needs `wanted`, and hands it on only once
  * `probe` says it fits. A launch that comes while an offer for the same major is open — its question
  * or its download — is not asked again and takes that offer's answer. An answer or a download that
  * ends after the launch stopped being `live` hands nothing on and says nothing.
  */
-async function offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live, log) {
+async function offerDownload({ minimum, jvmArgs, wanted }, probe, live, log) {
   // Superseded while it looked for a java: the question is not its to ask.
   if (!live()) {
     return undefined;
@@ -239,7 +239,7 @@ async function offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live,
   let javaPath;
   let probed;
   try {
-    javaPath = await offerOnce(storage, minimum, wanted);
+    javaPath = await offers.of(minimum, wanted, live);
     probed = javaPath === undefined ? undefined : await probe(javaPath);
   } catch (error) {
     if (!live()) {
@@ -264,28 +264,26 @@ async function offerDownload(storage, { minimum, jvmArgs, wanted }, probe, live,
   return { path: javaPath, major, origin: 'downloaded' };
 }
 
-/** The open offer for a Java `major`, or a new one saying the server needs `wanted`. */
-function offerOnce(storage, major, wanted) {
-  if (!offers.has(major)) {
-    offers.set(major, (async () => {
-      const answer = await window.showInformationMessage(
-        `Souther needs ${wanted} to run its language server. Download one now?`,
-        'Download', 'Not now');
-      if (answer !== 'Download') {
-        return undefined;
-      }
-      return window.withProgress(
-        { location: ProgressLocation.Notification, title: `Souther: downloading Java ${major}` },
-        (progress) => downloadJre({
-          major,
-          storageDir: storage,
-          nodePlatform: process.platform,
-          nodeArch: process.arch,
-          report: (message) => progress.report({ message }),
-        }));
-    })().finally(() => offers.delete(major)));
+/**
+ * Asks whether to download a Java `major`, saying the server needs `wanted`, and downloads it into
+ * `storage` when the user says so while a launch still `needed()` it.
+ */
+async function askToDownload(storage, major, wanted, needed) {
+  const answer = await window.showInformationMessage(
+    `Souther needs ${wanted} to run its language server. Download one now?`,
+    'Download', 'Not now');
+  if (answer !== 'Download' || !needed()) {
+    return undefined;
   }
-  return offers.get(major);
+  return window.withProgress(
+    { location: ProgressLocation.Notification, title: `Souther: downloading Java ${major}` },
+    (progress) => downloadJre({
+      major,
+      storageDir: storage,
+      nodePlatform: process.platform,
+      nodeArch: process.arch,
+      report: (message) => progress.report({ message }),
+    }));
 }
 
 function explainManualSetup(minimum, log) {

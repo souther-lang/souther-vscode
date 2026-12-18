@@ -22,9 +22,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      # The Node the oldest VS Code that engines.vscode admits runs the extension on, so what the
+      # extension and the packages it ships use of Node is held to it; test/engines.test.mjs holds the
+      # file to engines.vscode.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20'
+          node-version-file: .github/host-node-version
           cache: npm
       - run: npm ci
       # The java resolution and the Adoptium URL building are plain functions, so they are tested

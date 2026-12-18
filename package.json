@@ -106,6 +106,7 @@
   },
   "devDependencies": {
     "@vscode/vsce": "^3.2.1",
-    "ovsx": "^0.10.1"
+    "ovsx": "^0.10.1",
+    "semver": "7.8.5"
   }
 }

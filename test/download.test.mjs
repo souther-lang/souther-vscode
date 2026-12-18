@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir } from 'node:fs/promises';
+import fsp, { mkdtemp, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it } from 'node:test';
+// A case that takes its context is a `test`: on the Node the oldest VS Code runs, `it` hands its
+// function a callback instead.
+import { describe, it, test } from 'node:test';
 
 import { assetsUrl, downloadJre, imageHome, javaExecutable, pickBinary, platformSelectors } from '../src/download.js';
 
@@ -44,7 +46,7 @@ describe('pickBinary', () => {
 });
 
 describe('downloadJre', () => {
-  it('refuses an asset Adoptium states no checksum for, before downloading it', async (t) => {
+  test('refuses an asset Adoptium states no checksum for, before downloading it', async (t) => {
     const asked = [];
     t.mock.method(globalThis, 'fetch', async (url) => {
       asked.push(String(url));
@@ -54,6 +56,28 @@ describe('downloadJre', () => {
     await assert.rejects(
       () => downloadJre({ major: 25, storageDir, nodePlatform: 'linux', nodeArch: 'x64' }), /no checksum/);
     assert.ok(!asked.includes('https://x/jre.tar.gz'), asked.join(', '));
+  });
+
+  test('leaves nothing of a download that failed', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url) => (String(url).endsWith('jre.tar.gz')
+      ? { ok: true, arrayBuffer: async () => new ArrayBuffer(4) }
+      : { ok: true, json: async () => [{ binary: { package: { link: 'https://x/jre.tar.gz', name: 'jre.tar.gz', checksum: '0'.repeat(64) } } }] }));
+    const storageDir = await mkdtemp(join(tmpdir(), 'souther-jre-'));
+    await assert.rejects(
+      () => downloadJre({ major: 25, storageDir, nodePlatform: 'linux', nodeArch: 'x64' }), /checksum mismatch/);
+    assert.deepEqual(await readdir(storageDir), []);
+  });
+
+  test('says why a download failed though what it left cannot be removed', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url) => (String(url).endsWith('jre.tar.gz')
+      ? { ok: true, arrayBuffer: async () => new ArrayBuffer(4) }
+      : { ok: true, json: async () => [{ binary: { package: { link: 'https://x/jre.tar.gz', name: 'jre.tar.gz', checksum: '0'.repeat(64) } } }] }));
+    const rm = fsp.rm;
+    let removals = 0;
+    t.mock.method(fsp, 'rm', (...args) => (++removals > 1 ? Promise.reject(new Error('busy')) : rm(...args)));
+    const storageDir = await mkdtemp(join(tmpdir(), 'souther-jre-'));
+    await assert.rejects(
+      () => downloadJre({ major: 25, storageDir, nodePlatform: 'linux', nodeArch: 'x64' }), /checksum mismatch/);
   });
 });
 

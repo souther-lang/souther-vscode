@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 
-import { launchOf, toolingOf } from '../src/tooling.js';
+import { launchOf, stillStates, toolingOf } from '../src/tooling.js';
 
 /**
  * A zip of `entries` ([name, text, deflated, shape]), with `comment` after its directory. `shape`
@@ -113,6 +113,27 @@ describe('toolingOf', () => {
       const jar = jarOf(bytes);
       assert.throws(() => toolingOf(jar), (error) => error.message.includes(jar));
     }
+  });
+});
+
+describe('stillStates', () => {
+  it('holds while the jar states the same, and not once it states other flags, another minimum, or nothing readable', () => {
+    const java = { minimumFeature: 25, requiredJvmArgs: ['-Xss4m', '-Xa'] };
+    const jar = jarOf(zip([[ENTRY, stating(java), true]]));
+    const read = toolingOf(jar);
+    const now = [stillStates(jar, read)];
+    for (const changed of [
+      { minimumFeature: 26, requiredJvmArgs: java.requiredJvmArgs },
+      { minimumFeature: 25, requiredJvmArgs: ['-Xss4m'] },
+      { minimumFeature: 25, requiredJvmArgs: ['-Xss4m', '-Xb'] },
+      { minimumFeature: 25, requiredJvmArgs: ['-Xss4m', '-Xa', '-Xb'] },
+    ]) {
+      writeFileSync(jar, zip([[ENTRY, stating(changed), true]]));
+      now.push(stillStates(jar, read));
+    }
+    writeFileSync(jar, 'half written');
+    now.push(stillStates(jar, read));
+    assert.deepEqual(now, [true, false, false, false, false, false]);
   });
 });
 

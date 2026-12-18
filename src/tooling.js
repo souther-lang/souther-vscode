@@ -99,6 +99,22 @@ function toolingOf(jar) {
 }
 
 /**
+ * Whether the jar at `jar` still states `tooling`, what `toolingOf` read from it before: false when
+ * it now states anything else or cannot be read, as while it is being written.
+ */
+function stillStates(jar, tooling) {
+  let now;
+  try {
+    now = toolingOf(jar);
+  } catch {
+    return false;
+  }
+  return now.minimum === tooling.minimum
+    && now.jvmArgs.length === tooling.jvmArgs.length
+    && now.jvmArgs.every((arg, at) => arg === tooling.jvmArgs[at]);
+}
+
+/**
  * How `java` runs the server `jar` with what `toolingOf` read from it, in the directory `cwd`. The
  * flags come before `-jar`: after it they would be the server's arguments, not the JVM's. `cwd` is
  * the directory the java probe ran in, so a `java` the OS looks up is looked up the same way.
@@ -107,4 +123,4 @@ function launchOf(java, tooling, jar, cwd) {
   return { command: java, args: [...tooling.jvmArgs, '-jar', jar], options: { cwd } };
 }
 
-module.exports = { entryOf, launchOf, toolingOf };
+module.exports = { entryOf, launchOf, stillStates, toolingOf };
