@@ -73,7 +73,7 @@ const { ownedClient, quietWriter } = require('../src/client.js');
  * `answers` says `up` on stderr, answers initialize, and then keeps writing to stderr and logging;
  * `crashes` answers initialize and exits once the client says it runs; `refuses` answers initialize with an error and stays;
  * `garbles` answers initialize and then sends a message with no length; `hangsUp` answers it,
- * closes its output and stays; `garblesEarly` sends
+ * closes its output once the client says it runs, and stays; `garblesEarly` sends
  * that in place of an answer; `exits` exits at once; `silent` never answers; `stubborn` says
  * `stubborn` and its pid on stderr, never answers, and outlives SIGTERM and the end of its input;
  * `wrapper` runs a `stubborn` one as its child on its own stdin and stdout, as a wrapper script runs
@@ -117,6 +117,10 @@ function server(mode) {
       pending = pending.subarray(end + 4 + length);
       // The client runs by the time it says `initialized`.
       if (message.method === 'initialized' && mode === 'crashes') process.exit(1);
+      if (message.method === 'initialized' && mode === 'hangsUp') {
+        setInterval(() => {}, 1000);
+        require('fs').closeSync(1);
+      }
       if (message.method !== 'initialize' || mode === 'silent' || mode === 'stubborn') continue;
       if (mode === 'refuses') {
         send({ id: message.id, error: { code: -32603, message: 'refused' } });
@@ -128,10 +132,6 @@ function server(mode) {
       }
       send({ id: message.id, result: { capabilities: {} } }, () => {
         if (mode === 'garbles') process.stdout.write('Content-Type: nonsense\r\n\r\n');
-        if (mode === 'hangsUp') {
-          setInterval(() => {}, 1000);
-          require('fs').closeSync(1);
-        }
         if (mode === 'answers') {
           setInterval(() => {
             process.stderr.write('tick\n'.repeat(1000));
@@ -266,7 +266,8 @@ describe('ownedClient', { timeout: 5000, concurrency: true }, () => {
     await until(t, () => wentAway.length > 0 && ended(spawned[0]));
   });
 
-  it('ends a server whose connection closed while it runs, and says it went away once it has ended', async (t) => {
+  // A process on Windows that closes its own output leaves the pipe open.
+  it('ends a server whose connection closed while it runs, and says it went away once it has ended', { skip: process.platform === 'win32' }, async (t) => {
     const { client, wentAway } = clientOf('hangsUp');
     await client.start();
     await until(t, () => wentAway.length > 0);

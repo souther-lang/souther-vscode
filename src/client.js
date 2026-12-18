@@ -140,13 +140,13 @@ function ownedClient(run, clientOptions, channel, { owns = [], wentAway = () => 
         return { action: ErrorAction.Continue, handled: true };
       },
       // A server whose connection closed is of no more use either. It is said to have gone once its
-      // process has closed, so how it ended is in the output by then.
+      // process has closed and the library has written of the close, so both are in the output.
       closed: () => {
         end();
         if (own.ran) {
-          own.closed.then(() => {
+          own.closed.then(() => setImmediate(() => {
             if (!own.abandoned) wentAway();
-          });
+          }));
         }
         return { action: CloseAction.DoNotRestart, message: 'The connection to the language server closed.', handled: true };
       },
