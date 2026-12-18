@@ -27,7 +27,10 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
+      # This job runs code npm installed, so its checkout leaves no token in .git/config.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -45,9 +48,12 @@ jobs:
 
       - name: Upload the VSIX as a workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        # A run that is run again whole packages again under the same name; the release keeps the
+        # VSIX it was first given whatever this holds (attach compares the bytes).
         with:
           name: souther-vscode
           path: '*.vsix'
+          overwrite: true
 
   attach:
     needs: package
@@ -90,7 +96,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      # This job runs code npm installed, so its checkout leaves no token in .git/config.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

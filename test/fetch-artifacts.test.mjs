@@ -4,12 +4,12 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { checkPackage, fetchInto, RECORD } from '../scripts/artifacts.mjs';
+import { ARTIFACTS, checkPackage, fetchInto, RECORD } from '../scripts/artifacts.mjs';
 
 const JAR = 'server/souther-lsp.jar';
 const GRAMMAR = 'syntaxes/souther.tmLanguage.json';
@@ -64,6 +64,12 @@ function checkout(grammar = true) {
 const packaged = (dir) => checkPackage(dir).then(() => true, () => false);
 
 describe('a fetch', () => {
+  it('looks first where each artifact is, by whether a build makes it', () => {
+    for (const { local, built } of ARTIFACTS) {
+      assert.equal(local.split('/').includes('target'), built, local);
+    }
+  });
+
   it('puts the release package.json names in place, and it is packaged until package.json names another', async () => {
     const dir = root();
     await fetchInto(dir, {}, release());
@@ -89,7 +95,7 @@ describe('a fetch', () => {
 
   it('puts none of a checkout in place when one artifact is not in it', async () => {
     const dir = root();
-    await assert.rejects(fetchInto(dir, { SOUTHER_LOCAL: checkout(false) }), /no souther\.tmLanguage\.json anywhere under/);
+    await assert.rejects(fetchInto(dir, { SOUTHER_LOCAL: checkout(false) }), /no source souther\.tmLanguage\.json anywhere under/);
     assert.deepEqual(inPlace(dir), ['old jar', 'old grammar']);
   });
 
@@ -99,6 +105,32 @@ describe('a fetch', () => {
     assert.deepEqual(inPlace(dir), ['checkout jar', 'checkout grammar']);
     names(dir, '9.9.10');
     assert.equal(await packaged(dir), true);
+  });
+
+  it('takes a moved jar only from a build and a moved grammar only from outside one', async () => {
+    const dir = root();
+    const moved = mkdtempSync(join(tmpdir(), 'checkout-'));
+    for (const [path, text] of [
+      ['target/souther-lsp-all.jar', 'built jar'], ['tmp/souther-lsp-all.jar', 'stray jar'],
+      ['grammar/souther.tmLanguage.json', 'source grammar'], ['grammar/target/souther.tmLanguage.json', 'copied grammar'],
+    ]) {
+      mkdirSync(join(moved, path, '..'), { recursive: true });
+      writeFileSync(join(moved, path), text);
+    }
+    // Written with a trailing separator, as a shell completes a directory.
+    await fetchInto(dir, { SOUTHER_LOCAL: moved + sep });
+    assert.deepEqual(inPlace(dir), ['built jar', 'source grammar']);
+  });
+
+  it('refuses a checkout with two built jars and none where it looks first', async () => {
+    const dir = root();
+    const two = checkout();
+    rmSync(join(two, 'souther-lsp'), { recursive: true });
+    for (const module of ['a', 'b']) {
+      mkdirSync(join(two, module, 'target'), { recursive: true });
+      writeFileSync(join(two, module, 'target', 'souther-lsp-all.jar'), module);
+    }
+    await assert.rejects(fetchInto(dir, { SOUTHER_LOCAL: two }), /more than one built souther-lsp-all\.jar/);
   });
 
   it('leaves nothing that is packaged when putting in place stops halfway', async () => {
@@ -113,6 +145,37 @@ describe('a fetch', () => {
 describe('what is packaged', () => {
   it('is nothing without a record', async () => {
     assert.equal(await packaged(root(null)), false);
+  });
+
+  it('is nothing when an artifact is missing, from the record too, and says to fetch', async () => {
+    const dir = root();
+    rmSync(join(dir, JAR));
+    writeFileSync(join(dir, RECORD), JSON.stringify(
+      { source: 'a fetch', from: { checkout: '/c' }, artifacts: { [GRAMMAR]: sha256('old grammar') } }));
+    await assert.rejects(checkPackage(dir), /souther-lsp\.jar is not what the fetch from a fetch put in place: run npm run fetch/);
+  });
+
+  it('is nothing by a record that is not one, and says to fetch', async () => {
+    for (const text of ['null', '{']) {
+      const dir = root();
+      writeFileSync(join(dir, RECORD), text);
+      await assert.rejects(checkPackage(dir), /is not a record of a fetch: run npm run fetch/, text);
+    }
+  });
+
+  it('is nothing when the record or an artifact cannot be read, and says why rather than to fetch', async () => {
+    for (const unreadable of [RECORD, JAR]) {
+      const dir = root();
+      rmSync(join(dir, unreadable));
+      mkdirSync(join(dir, unreadable));
+      await assert.rejects(checkPackage(dir), { code: 'EISDIR' }, unreadable);
+    }
+  });
+
+  it('is not a release when package.json names none', async () => {
+    const dir = root({ release: '9.9.9' });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    await assert.rejects(checkPackage(dir), /package\.json has no southerVersion/);
   });
 
   it('is nothing by a record that does not say where it fetched from', async () => {

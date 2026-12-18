@@ -39,9 +39,10 @@ It is off by default because of what it costs: the rows are run to find out wher
 
 A relative path in either setting is read against the first folder of the workspace, and refused
 when there is no such folder on this machine. A `souther.server.java` with no directory in it, such
-as `java`, is looked up as the OS looks up a command, from that folder, which is where the server
-runs (on Windows that folder is looked in before the `PATH`). With no such folder, the server runs
-in the extension's own storage.
+as `java`, is looked up on the `PATH` as the OS looks up a command. The server runs in the
+extension's own storage, never in the workspace, so on Windows, which looks in the current
+directory before the `PATH`, a `java.exe` a workspace holds is not run for it. Changing either
+setting, or which folder is first, restarts the server.
 
 Two commands: `Souther: Restart Language Server` and `Souther: Show Output`.
 
@@ -95,8 +96,10 @@ publish of a version, so it goes last, and the release never has its VSIX replac
 a package made again differs in the times its zip records. A run that stops before the release
 has the VSIX can be run again whole. Once the release has it, run only the failed jobs of the run
 that attached it, which reuse the package that run made; running all of them again, or another
-run, stops at attaching. When that run's package is gone (its artifact expired), publish the
-release's `.vsix` to Open VSX by hand, from this repository with the `ovsx` its lock file pins:
+run, stops at attaching. Running all of them again also replaces that run's package with the one
+it made again. After that, or once the artifact has expired, the package that run made is gone:
+publish the release's `.vsix` to Open VSX by hand, from this repository with the `ovsx` its lock
+file pins:
 
 ```sh
 npm ci --ignore-scripts

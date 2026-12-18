@@ -2,8 +2,8 @@
 // names the same file whatever directory reads it, and only that is handed on, so the existence
 // check and the jar's metadata (read in the extension host) and the java probe and the server's
 // launch (run as processes) read the same file. A bare command name such as `java` is left for the
-// OS to look up: the probe and the launch run it in the same directory with the same environment,
-// so the OS finds the same file for both. This module does not import the vscode API, so the rules
+// OS to look up: the probe and the launch run it in the extension's own storage with the same
+// environment, so the OS finds the same file for both. This module does not import the vscode API, so the rules
 // are testable without an editor.
 
 'use strict';
@@ -70,10 +70,9 @@ function settingCommand(name, value, folder, paths = path) {
 }
 
 /**
- * The folder of the workspace a relative setting is read against and the java probe and the server
- * run in: the first one, when it is a `file:` folder that is a directory on this machine. Otherwise
- * undefined, and the caller runs in a directory of its own. A folder that is not there would make
- * every java look as if it does not run.
+ * The folder of the workspace a relative setting is read against: the first one, when it is a
+ * `file:` folder that is a directory on this machine. Otherwise undefined, and a relative setting
+ * is refused rather than read against a folder that is not there.
  */
 function usableFolder(folders, isDirectory = directoryExists) {
   const first = folders?.[0]?.uri;

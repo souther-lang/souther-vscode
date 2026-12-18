@@ -5,11 +5,12 @@
 
 import { createHash } from 'crypto';
 import { mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
-import { basename, dirname, join, resolve, sep } from 'path';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 
 /**
- * Each artifact: where the release puts it, where a local checkout is expected to put it, and where
- * it goes here. The local path is a hint, not a requirement (see `locate`). The server is the shaded
+ * Each artifact: where the release puts it, where a local checkout is expected to put it, whether a
+ * build makes it (in a target/ directory) or it is a source file, and where it goes here. The local
+ * path is a hint, not a requirement (see `locate`). The server is the shaded
  * jar, which the release ships as souther-lsp.jar: the module's own souther-lsp.jar holds none of
  * its dependencies and does not run.
  */
@@ -17,11 +18,13 @@ export const ARTIFACTS = [
   {
     asset: 'souther-lsp.jar',
     local: 'souther-lsp/target/souther-lsp-all.jar',
+    built: true,
     into: 'server/souther-lsp.jar',
   },
   {
     asset: 'souther.tmLanguage.json',
     local: 'souther-compiler/src/main/resources/souther/compiler/highlight/souther.tmLanguage.json',
+    built: false,
     into: 'syntaxes/souther.tmLanguage.json',
   },
 ];
@@ -124,14 +127,28 @@ async function putInPlace(root, source, settled, from) {
  * read off a field that is missing. The first of these that does not hold ends this with an error.
  */
 export async function check(root, southerVersion) {
+  // A record that is missing or is not one is what a fetch writes; one that cannot be read is
+  // reported as it is.
+  const text = await readFile(recordIn(root), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') {
+      throw new Error(`no record of a whole fetch (${RECORD}): run npm run fetch`);
+    }
+    throw error;
+  });
   let record;
   try {
-    record = JSON.parse(await readFile(recordIn(root), 'utf8'));
-  } catch (error) {
-    throw new Error(`no record of a whole fetch (${RECORD}): run npm run fetch (${error.message})`);
+    record = JSON.parse(text);
+  } catch {
+    record = undefined;
+  }
+  if (typeof record !== 'object' || record === null) {
+    throw new Error(`${RECORD} is not a record of a fetch: run npm run fetch`);
   }
   const from = record.from ?? {};
   if (typeof from.release === 'string') {
+    if (!southerVersion) {
+      throw new Error('package.json has no southerVersion to hold the artifacts of a release to');
+    }
     if (from.release !== southerVersion) {
       throw new Error(`the artifacts are of Souther ${from.release}, and package.json names ${southerVersion}: run npm run fetch`);
     }
@@ -139,9 +156,14 @@ export async function check(root, southerVersion) {
     throw new Error(`${RECORD} says neither which release nor which checkout it was fetched from: run npm run fetch`);
   }
   // Asked of every artifact the package needs, so one the record leaves out has no digest to match.
+  // A missing one is what a fetch puts right; a file that cannot be read for another reason is
+  // reported as it is, since fetching again would not change it.
   for (const { into } of ARTIFACTS) {
-    const actual = sha256(await readFile(join(root, into)));
-    if (actual !== record.artifacts?.[into]) {
+    const actual = await readFile(join(root, into)).then(sha256, (error) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (actual === undefined || actual !== record.artifacts?.[into]) {
       throw new Error(`${into} is not what the fetch from ${record.source} put in place: run npm run fetch`);
     }
   }
@@ -175,23 +197,29 @@ async function walk(dir, name, found = []) {
 
 /**
  * Where `artifact` actually is in `checkout`. The hinted path is tried first, and the checkout is
- * searched for the asset's name only when it is not there. Which package a resource sits in is the
+ * searched for the name only when it is not there: which module or package a file sits in is the
  * compiler repository's business, so a move over there is not a reason for this to stop working.
+ * What a build makes is taken only from a target/ directory, and a source file only from outside
+ * one, so neither a stray copy of a jar nor a build's older copy of a resource is taken for it; and
+ * more than one such file is refused rather than one picked.
  */
 async function locate(checkout, artifact) {
   const hinted = resolve(checkout, artifact.local);
   if (await exists(hinted)) return hinted;
 
-  // Searched for under the name the checkout gives it, which is not always the release's. A build
-  // copies resources into target/, so prefer a hit that is the source rather than a copy of it,
-  // which may be older than what is on disk now.
   const name = basename(artifact.local);
-  const found = await walk(checkout, name);
-  const source = found.find((path) => !path.includes(`${sep}target${sep}`)) ?? found[0];
-  if (!source) {
-    throw new Error(`no ${name} anywhere under ${checkout} (nor at ${artifact.local})`);
+  // A directory named target inside the checkout, whatever directories hold the checkout and
+  // however SOUTHER_LOCAL was written.
+  const inTarget = (path) => relative(resolve(checkout), resolve(path)).split(sep).includes('target');
+  const found = (await walk(checkout, name)).filter((path) => inTarget(path) === artifact.built);
+  const kind = artifact.built ? 'built' : 'source';
+  if (found.length === 0) {
+    throw new Error(`no ${kind} ${name} anywhere under ${checkout} (nor at ${artifact.local})`);
   }
-  return source;
+  if (found.length > 1) {
+    throw new Error(`more than one ${kind} ${name} under ${checkout}, and none at ${artifact.local}: ${found.join(', ')}`);
+  }
+  return found[0];
 }
 
 /** The digest of each name in a sha256sum listing: a digest, a space, a mode mark, the name. */
