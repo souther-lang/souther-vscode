@@ -72,8 +72,9 @@ jobs:
           name: souther-vscode
           path: ${{ runner.temp }}/vsix
 
-      # What Open VSX is given is this VSIX, so the release is published only once it holds this
-      # VSIX with these bytes, and an asset it holds is never replaced (scripts/attach-to-release.sh).
+      # What the Marketplace is given is the release's VSIX, so the release is published only once it
+      # holds this VSIX with these bytes, and an asset it holds is never replaced
+      # (scripts/attach-to-release.sh).
       - name: Attach the VSIX to the GitHub Release, and publish it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,36 +84,3 @@ jobs:
           built=("$RUNNER_TEMP"/vsix/*.vsix)
           [[ ${#built[@]} -eq 1 ]] || { echo "::error::the package made ${#built[@]} VSIX files"; exit 1; }
           scripts/attach-to-release.sh "$TAG" "${built[0]}"
-
-  # Holds the Open VSX token, so what it runs is the ovsx package-lock.json pins, installed with no
-  # install scripts, and never what the registry has newest at the time.
-  #
-  # Last, after the release is published holding this VSIX, so what it publishes is the release's
-  # VSIX. Open VSX refuses a version published once. A run that stops before the release has a VSIX
-  # can be run again whole; once it has one, only the failed jobs are run again, from the same
-  # package, since a package made again is other bytes and attach stops on it.
-  open-vsx:
-    needs: [package, attach]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      # This job runs code npm installed, so its checkout leaves no token in .git/config.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '20'
-
-      - run: npm ci --ignore-scripts
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: souther-vscode
-
-      - name: Publish to Open VSX
-        # ovsx reads the token from OVSX_PAT itself.
-        run: npx --no -- ovsx publish --packagePath *.vsix
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}

@@ -90,24 +90,10 @@ cd ../souther-vscode && SOUTHER_LOCAL=../souther npm run fetch
 
 ## Releasing
 
-Push a `v*` tag. The workflow fetches the artifacts, packages the VSIX, attaches it to the GitHub
-Release, and then publishes to Open VSX (with the `OVSX_PAT` secret). Open VSX refuses a second
-publish of a version, so it goes last, and the release never has its VSIX replaced by other bytes:
-a package made again differs in the times its zip records. A run that stops before the release
-has the VSIX can be run again whole. Once the release has it, run only the failed jobs of the run
-that attached it, which reuse the package that run made; running all of them again, or another
-run, stops at attaching. Running all of them again also replaces that run's package with the one
-it made again. After that, or once the artifact has expired, the package that run made is gone:
-publish the release's `.vsix` to Open VSX by hand, from this repository with the `ovsx` its lock
-file pins:
-
-```sh
-npm ci --ignore-scripts
-OVSX_PAT=<token> npx --no -- ovsx publish --packagePath <the release's .vsix>
-```
-
-ovsx reads the token from `OVSX_PAT` itself. Do not also pass `--pat "$OVSX_PAT"` on the same
-line: the shell expands that before it sets the variable, so it would pass an empty token.
+Push a `v*` tag. The workflow fetches the artifacts, packages the VSIX and attaches it to the
+GitHub Release. The release never has its VSIX replaced by other bytes: a package made again
+differs in the times its zip records. A run that stops before the release has the VSIX can be run
+again whole; once the release has it, a run that packages again stops at attaching.
 
 The release is published only once it holds the VSIX with the bytes of the run that attached it
 (`scripts/attach-to-release.sh`): a draft holding other bytes stays a draft, and the run stops.

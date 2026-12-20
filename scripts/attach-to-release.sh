@@ -4,7 +4,7 @@
 #
 #   scripts/attach-to-release.sh <tag> <vsix>
 #
-# A VSIX the release holds may be the one Open VSX and the Marketplace have, and a package built
+# A VSIX the release holds may be the one the Marketplace has, and a package built
 # again is other bytes (its zip records when it was made), so an asset is never replaced. Each step
 # leaves the release in a state the next run can start from:
 #   - no release: a draft one is made for the tag;
